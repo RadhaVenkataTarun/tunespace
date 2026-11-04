@@ -1,0 +1,13 @@
+# Secrets and big or machine-specific folders must never go to GitHub.
+.env
+.env.*
+!.env.example
+!.env.production.example
+venv/
+node_modules/
+dist/
+data/
+__pycache__/
+.pytest_cache/
+*.pyc
+.vscode/

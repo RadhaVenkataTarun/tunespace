@@ -1,0 +1,260 @@
+import mimetypes
+import sqlite3
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse
+from starlette.concurrency import run_in_threadpool
+
+from .. import config, covers, storage
+from .. import db as database
+from ..auth import require_media
+from ..db import get_db
+from ..schemas import Song, SongIn, SongPatch
+
+router = APIRouter(prefix="/songs", tags=["songs"])
+audio_router = APIRouter(prefix="/songs", tags=["songs"])  # protected by a media token so <audio> can play it
+
+ALLOWED_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
+MAX_BYTES = 100 * 1024 * 1024  # 100 MB per file
+COLS = "id, title, artist, album, genre, duration, filename, storage, cover, cover_storage"
+
+
+def looks_like_audio(head: bytes) -> bool:
+    """Checks the first bytes of the file, so a renamed .exe or .txt is rejected."""
+    return (
+        head[:3] == b"ID3"
+        or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)  # MP3 / AAC frame
+        or (head[:4] == b"RIFF" and head[8:12] == b"WAVE")
+        or head[:4] in (b"fLaC", b"OggS")
+        or head[4:8] == b"ftyp"  # M4A
+    )
+
+
+def to_song(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    filename = d.pop("filename")
+    cover = d.pop("cover", None)
+    d.pop("cover_storage", None)
+    d["audio_url"] = f"/api/songs/{d['id']}/audio" if filename else None
+    d["cover_url"] = f"/api/songs/{d['id']}/cover?v={cover}" if cover else None
+    return d
+
+
+def get_row_or_404(db: sqlite3.Connection, song_id: int) -> sqlite3.Row:
+    row = db.execute(f"SELECT {COLS} FROM songs WHERE id = ?", (song_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Song not found")
+    return row
+
+
+@router.get("", response_model=list[Song])
+def list_songs(q: str = "", genre: str = "", album: str = "", artist: str = "", db=Depends(get_db)):
+    """List songs. Optional filters: q (searches title, artist, album), genre, album, artist."""
+    sql, args = f"SELECT {COLS} FROM songs WHERE 1=1", []
+    if q:
+        sql += " AND (title || ' ' || artist || ' ' || album) LIKE ?"
+        args.append(f"%{q}%")
+    for col, val in (("genre", genre), ("album", album), ("artist", artist)):
+        if val:
+            sql += f" AND {col} = ? COLLATE NOCASE"
+            args.append(val)
+    return [to_song(r) for r in db.execute(sql + " ORDER BY id", args)]
+
+
+@router.post("", response_model=Song, status_code=201)
+def create_song(body: SongIn, db=Depends(get_db)):
+    """Register song details only (no audio file)."""
+    cur = db.execute(
+        "INSERT INTO songs (title, artist, album, genre, duration) VALUES (?, ?, ?, ?, ?)",
+        (body.title, body.artist, body.album, body.genre, body.duration),
+    )
+    return to_song(get_row_or_404(db, cur.lastrowid))
+
+
+@router.post("/upload", response_model=Song, status_code=201)
+async def upload_song(
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    artist: str = Form(""),
+    album: str = Form(""),
+    genre: str = Form(""),
+    duration: int = Form(0),
+    db=Depends(get_db),
+):
+    """Upload one audio file. Checks the extension, the file contents and the size."""
+    original = file.filename or ""
+    ext = Path(original).suffix.lower()
+    if ext not in ALLOWED_EXT:
+        raise HTTPException(415, f"File type {ext or '(none)'} is not allowed. Use: {', '.join(sorted(ALLOWED_EXT))}")
+    head = await file.read(16)
+    if not looks_like_audio(head):
+        raise HTTPException(415, "This file does not look like real audio.")
+
+    stored = f"{uuid4().hex}{ext}"
+    dest = database.UPLOAD_DIR / stored
+    size = len(head)
+    try:
+        with open(dest, "wb") as out:
+            out.write(head)
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    raise HTTPException(413, f"File is larger than {MAX_BYTES // (1024 * 1024)} MB.")
+                out.write(chunk)
+    except Exception:
+        dest.unlink(missing_ok=True)  # never keep a half-uploaded file
+        raise
+
+    # Read the tags inside the file: title, artist, album and the embedded movie / album picture.
+    tags = await run_in_threadpool(covers.read_tags, dest)
+    cover = None
+    if tags.get("picture"):
+        try:
+            cover = await run_in_threadpool(covers.save_cover, tags["picture"])
+        except storage.StoreError as e:
+            print("The song's picture was skipped:", e)
+
+    # Cloud first (if set up and under the free quota); otherwise keep the file on this computer.
+    where = "local"
+    cloud = storage.get_cloud()
+    if cloud:
+        used = db.execute("SELECT COALESCE(SUM(size), 0) FROM songs WHERE storage = 'b2'").fetchone()[0]
+        if used + size <= config.quota_bytes():
+            try:
+                await run_in_threadpool(cloud.upload_file, dest, f"audio/{stored}", mimetypes.guess_type(stored)[0])
+                dest.unlink(missing_ok=True)
+                where = "b2"
+            except Exception as e:
+                print("Cloud upload failed, keeping the local copy:", e)
+
+    if where == "local" and config.require_cloud():
+        dest.unlink(missing_ok=True)  # a hosted server's disk is wiped on restart, so never keep a song there
+        raise HTTPException(507, "Cloud storage is full or unreachable, so the song was not saved. Free some space or try again later.")
+
+    cur = db.execute(
+        "INSERT INTO songs (title, artist, album, genre, duration, filename, size, storage, cover, cover_storage)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            (tags.get("title") or title.strip() or Path(original).stem)[:200],
+            (tags.get("artist") or artist.strip() or "Unknown artist")[:200],
+            (tags.get("album") or album.strip() or "Unknown album")[:200],
+            (tags.get("genre") or genre.strip() or "Unknown")[:100],
+            max(0, min(duration or tags.get("duration", 0), 86400)),
+            stored,
+            size,
+            where,
+            cover[0] if cover else None,
+            cover[1] if cover else "local",
+        ),
+    )
+    return to_song(get_row_or_404(db, cur.lastrowid))
+
+
+@router.get("/{song_id}", response_model=Song)
+def read_song(song_id: int, db=Depends(get_db)):
+    return to_song(get_row_or_404(db, song_id))
+
+
+@audio_router.get("/{song_id}/audio", dependencies=[Depends(require_media)])
+def stream_audio(song_id: int, db=Depends(get_db)):
+    """Streams the audio. Supports seeking (HTTP Range). Needs a login token (Authorization header or ?mt= media token)."""
+    row = get_row_or_404(db, song_id)
+    if row["filename"] and row["storage"] == "b2":
+        cloud = storage.get_cloud()
+        if cloud is None:
+            raise HTTPException(503, "Cloud storage is not set up on this server.")
+        # The browser streams straight from Backblaze using a link that expires in one hour.
+        return RedirectResponse(cloud.presign_get(f"audio/{row['filename']}"), status_code=307)
+    path = database.UPLOAD_DIR / (row["filename"] or "")
+    if not row["filename"] or not path.is_file():
+        raise HTTPException(404, "Audio file not found")
+    media_type = mimetypes.guess_type(path.name)[0] or "audio/ogg"
+    return FileResponse(path, media_type=media_type)
+
+
+@router.patch("/{song_id}", response_model=Song)
+def update_song(song_id: int, body: SongPatch, db=Depends(get_db)):
+    get_row_or_404(db, song_id)
+    changes = body.model_dump(exclude_none=True)
+    if changes:
+        sets = ", ".join(f"{k} = ?" for k in changes)
+        db.execute(f"UPDATE songs SET {sets} WHERE id = ?", (*changes.values(), song_id))
+    return to_song(get_row_or_404(db, song_id))
+
+
+@router.delete("/{song_id}", status_code=204)
+def delete_song(song_id: int, force: bool = False, db=Depends(get_db)):
+    """Deletes the song's files for good, then its database record.
+
+    The files go first: if Backblaze refuses, the song stays in TuneSpace and an error explains why, so nothing is
+    silently left behind. With ?force=true the record is removed even if the files could not be deleted.
+    """
+    row = get_row_or_404(db, song_id)
+    try:
+        if row["cover"]:  # the picture goes only if no other song of the album uses it
+            shared = db.execute("SELECT COUNT(*) FROM songs WHERE cover = ? AND id != ?", (row["cover"], song_id)).fetchone()[0]
+            if not shared:
+                storage.delete_stored(row["cover_storage"], f"covers/{row['cover']}", database.COVER_DIR / row["cover"])
+        if row["filename"]:
+            storage.delete_stored(row["storage"], f"audio/{row['filename']}", database.UPLOAD_DIR / row["filename"])
+    except storage.DeleteError as e:
+        if not force:
+            raise HTTPException(502, f"{e} The song was not removed from TuneSpace, so you can try again.")
+        print("Forced delete: the song entry is removed but a file may remain:", e)
+    db.execute("DELETE FROM songs WHERE id = ?", (song_id,))  # cascades to playlists, favourites, recent
+    return Response(status_code=204)
+
+
+@audio_router.get("/{song_id}/cover", dependencies=[Depends(require_media)])
+def get_cover(song_id: int, db=Depends(get_db)):
+    """The song's picture. Like the audio, it is opened with a media token in the link."""
+    row = get_row_or_404(db, song_id)
+    if not row["cover"]:
+        raise HTTPException(404, "This song has no picture")
+    headers = {"Cache-Control": "private, max-age=86400"}
+    if row["cover_storage"] == "b2":
+        cloud = storage.get_cloud()
+        if cloud is None:
+            raise HTTPException(503, "Cloud storage is not set up on this server.")
+        return RedirectResponse(cloud.presign_get(f"covers/{row['cover']}"), status_code=307, headers=headers)
+    path = database.COVER_DIR / row["cover"]
+    if not path.is_file():
+        raise HTTPException(404, "Picture file not found")
+    return FileResponse(path, media_type=covers.TYPES.get(path.suffix, "application/octet-stream"), headers=headers)
+
+
+@router.put("/{song_id}/cover", response_model=Song)
+def set_cover(song_id: int, file: UploadFile = File(...), apply_to_album: bool = Form(False), db=Depends(get_db)):
+    """Set the picture for a song, or for every song of the same album (movie)."""
+    row = get_row_or_404(db, song_id)
+    data = file.file.read(covers.MAX_COVER + 1)
+    if len(data) > covers.MAX_COVER:
+        raise HTTPException(413, f"Picture is larger than {covers.MAX_COVER // (1024 * 1024)} MB.")
+    try:
+        saved = covers.save_cover(data)
+    except storage.StoreError as e:
+        raise HTTPException(502, str(e))
+    if saved is None:
+        raise HTTPException(415, "Use a JPG, PNG or WebP picture.")
+    name, where = saved
+    if apply_to_album and row["album"] and row["album"] != "Unknown album":
+        ids = [r["id"] for r in db.execute("SELECT id FROM songs WHERE album = ? COLLATE NOCASE", (row["album"],))]
+    else:
+        ids = [song_id]
+    marks = ",".join("?" * len(ids))
+    olds = {(r["cover"], r["cover_storage"]) for r in db.execute(f"SELECT cover, cover_storage FROM songs WHERE id IN ({marks})", ids) if r["cover"]}
+    db.execute(f"UPDATE songs SET cover = ?, cover_storage = ? WHERE id IN ({marks})", (name, where, *ids))
+    for old, old_where in olds:
+        if old != name:
+            covers.release_cover(db, old, old_where)
+    return to_song(get_row_or_404(db, song_id))
+
+
+@router.delete("/{song_id}/cover", response_model=Song)
+def remove_cover(song_id: int, db=Depends(get_db)):
+    row = get_row_or_404(db, song_id)
+    db.execute("UPDATE songs SET cover = NULL, cover_storage = 'local' WHERE id = ?", (song_id,))
+    covers.release_cover(db, row["cover"], row["cover_storage"])
+    return to_song(get_row_or_404(db, song_id))

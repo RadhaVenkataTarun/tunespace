@@ -1,0 +1,56 @@
+import { Play, Pause, Heart, Minus, Cloud, HardDrive } from 'lucide-react'
+import Cover from './Cover'
+import Tip from './Tip'
+import SongMenu from './SongMenu'
+import { fmt } from '../data'
+
+export default function SongList({ list, ctx, onRemove }) {
+  const { current, playing, play, favs, toggleFav } = ctx
+  if (!list.length) return null
+  return (
+    <ul className="flex flex-col">
+      {list.map((s) => {
+        const active = current.id === s.id
+        return (
+          <li key={s.id} onPointerEnter={(e) => e.pointerType === 'mouse' && ctx.prefetch?.(s)} onPointerLeave={() => ctx.cancelPrefetch?.()} className="group flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70">
+            <button
+              onClick={() => play(s, list)}
+              aria-label={`Play ${s.title}`}
+              title={active && playing ? 'Pause' : 'Play'}
+              className="relative w-11 h-11 shrink-0 rounded-lg overflow-hidden"
+            >
+              <Cover hue={s.hue} src={s.cover} className="w-11 h-11" />
+              <span className="absolute inset-0 grid place-items-center bg-black/55 opacity-0 group-hover:opacity-100 focus-visible:opacity-100">
+                {active && playing ? <Pause size={18} fill="white" /> : <Play size={18} fill="white" />}
+              </span>
+            </button>
+            <div className="min-w-0 flex-1">
+              <p className={`truncate font-semibold ${active ? 'text-accent' : ''}`}>{s.title}</p>
+              <p className="truncate text-sm text-mute">{s.artist}</p>
+            </div>
+            <p className="hidden md:block w-48 truncate text-sm text-mute">{s.album}</p>
+            {s.remote && (
+              <Tip label={s.storage === 'b2' ? 'Stored in Backblaze (cloud)' : 'Stored on the server computer only'} className="hidden md:inline-flex">
+                <span className={s.storage === 'b2' ? 'text-accent' : 'text-mute'}>
+                  {s.storage === 'b2' ? <Cloud size={16} /> : <HardDrive size={16} />}
+                </span>
+              </Tip>
+            )}
+            {s.remote && <SongMenu song={s} ctx={ctx} />}
+            <Tip label={favs.has(s.id) ? 'Remove from favourites' : 'Add to favourites'}>
+              <button onClick={() => toggleFav(s.id)} aria-label="Favourite" className="p-2 text-mute hover:text-ink">
+                <Heart size={18} className={favs.has(s.id) ? 'text-accent' : ''} fill={favs.has(s.id) ? 'currentColor' : 'none'} />
+              </button>
+            </Tip>
+            {onRemove && (
+              <Tip label="Remove from this playlist">
+                <button onClick={() => onRemove(s)} aria-label="Remove from this playlist" className="p-2 text-mute hover:text-ink"><Minus size={18} /></button>
+              </Tip>
+            )}
+            <span className="w-10 text-right text-sm text-mute tabular-nums">{fmt(s.dur)}</span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}

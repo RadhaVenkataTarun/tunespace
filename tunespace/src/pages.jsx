@@ -1,0 +1,352 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut } from 'lucide-react'
+import { groupBy } from './data'
+import { searchLibrary } from './search'
+import { api, getAuth, saveAuth } from './api'
+import AddSongs from './components/AddSongs'
+import Cover from './components/Cover'
+import SongList from './components/SongList'
+import InstallApp from './components/InstallApp'
+
+const Title = ({ children, sub }) => (
+  <header className="mb-6">
+    <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight">{children}</h1>
+    {sub && <p className="mt-1 text-mute">{sub}</p>}
+  </header>
+)
+const H2 = ({ children }) => <h2 className="mt-10 mb-3 text-xl font-bold">{children}</h2>
+const Empty = ({ children }) => <p className="rounded-xl border border-dashed border-line p-8 text-center text-mute">{children}</p>
+
+function Card({ hue, cover, title, sub, onClick, round }) {
+  return (
+    <button onClick={onClick} className="group w-full text-left rounded-xl bg-surface p-3 hover:bg-raised transition-colors">
+      <div className="relative">
+        <Cover hue={hue} src={cover} round={round} className="w-full aspect-square" />
+        <span className="absolute right-2 bottom-2 grid place-items-center w-10 h-10 rounded-full bg-accent text-bg opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition">
+          <Play size={18} fill="currentColor" className="ml-0.5" />
+        </span>
+      </div>
+      <p className="mt-3 truncate font-bold">{title}</p>
+      <p className="truncate text-sm text-mute">{sub}</p>
+    </button>
+  )
+}
+const Grid = ({ children }) => <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">{children}</div>
+
+export function Home({ ctx }) {
+  const { songs } = ctx
+  const byId = (id) => songs.find((s) => s.id === id)
+  const h = new Date().getHours()
+  const hello = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'
+  return (
+    <>
+      <Title>{hello}</Title>
+      <AddSongs ctx={ctx} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+        {songs.slice(0, 6).map((s) => (
+          <button key={s.id} onClick={() => ctx.play(s)} className="flex items-center gap-3 rounded-lg bg-surface hover:bg-raised transition-colors overflow-hidden text-left pr-3">
+            <Cover hue={s.hue} src={s.cover} className="w-16 h-16 rounded-none" />
+            <span className="truncate font-bold">{s.title}</span>
+          </button>
+        ))}
+      </div>
+      <H2>Albums for you</H2>
+      <Grid>
+        {groupBy(songs, 'album').map(({ name, list }) => (
+          <Card key={name} hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={list[0].artist} onClick={() => ctx.play(list[0], list)} />
+        ))}
+      </Grid>
+      <H2>Your songs</H2>
+      <SongList list={songs.slice(0, 5)} ctx={ctx} />
+    </>
+  )
+}
+
+export function MyLibrary({ ctx }) {
+  const { songs } = ctx
+  const byId = (id) => songs.find((s) => s.id === id)
+  const [q, setQ] = useState('')
+  const [genre, setGenre] = useState('All')
+  const genres = ['All', ...new Set(songs.map((s) => s.genre))]
+  const matched = q.trim() ? searchLibrary(songs, q).songs : songs
+  const list = matched.filter((s) => genre === 'All' || s.genre === genre)
+  return (
+    <>
+      <Title sub={`${songs.length} songs`}>My Library</Title>
+      <AddSongs ctx={ctx} />
+      <div className="md:hidden flex gap-2 mb-4">
+        {[['/albums', 'Albums'], ['/artists', 'Artists'], ['/recent', 'Recently played']].map(([to, l]) => (
+          <Link key={to} to={to} className="rounded-full border border-line px-3 py-1.5 text-sm font-semibold">{l}</Link>
+        ))}
+      </div>
+      <label className="flex items-center gap-2 rounded-full bg-raised px-4 py-2.5 mb-4 max-w-md">
+        <Search size={18} className="text-mute" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search songs, artists, albums" className="w-full bg-transparent outline-none placeholder:text-mute" />
+      </label>
+      <div className="flex gap-2 mb-4 overflow-x-auto">
+        {genres.map((g) => (
+          <button key={g} onClick={() => setGenre(g)} className={`rounded-full px-4 py-1.5 text-sm font-semibold whitespace-nowrap ${genre === g ? 'bg-accent text-bg' : 'bg-raised text-ink'}`}>{g}</button>
+        ))}
+      </div>
+      {list.length ? <SongList list={list} ctx={ctx} /> : <Empty>No songs match “{q}”. Try a different word or clear the genre filter.</Empty>}
+    </>
+  )
+}
+
+export function SearchPage({ ctx }) {
+  const [params] = useSearchParams()
+  const q = params.get('q') ?? ''
+  const res = useMemo(() => searchLibrary(ctx.songs, q), [ctx.songs, q])
+  if (!q.trim()) return <Empty>Search for a song, movie, singer or genre. Spelling mistakes and single words are fine.</Empty>
+  if (!res.songs.length && !res.albums.length && !res.artists.length) return <Empty>No results for “{q}”. Try fewer letters or a different word.</Empty>
+  const cover = (list) => list.find((s) => s.cover)?.cover
+  return (
+    <>
+      {res.songs.length > 0 && (<><H2>Songs</H2><SongList list={res.songs.slice(0, 25)} ctx={ctx} /></>)}
+      {res.albums.length > 0 && (
+        <>
+          <H2>Movies and albums</H2>
+          <Grid>{res.albums.map((a) => <Card key={a.name} hue={a.list[0].hue} cover={cover(a.list)} title={a.name} sub={`${a.list.length} songs`} onClick={() => ctx.play(a.list[0], a.list)} />)}</Grid>
+        </>
+      )}
+      {res.artists.length > 0 && (
+        <>
+          <H2>Singers and artists</H2>
+          <Grid>{res.artists.map((a) => <Card key={a.name} round hue={a.list[0].hue} cover={cover(a.list)} title={a.name} sub={`${a.list.length} songs`} onClick={() => ctx.play(a.list[0], a.list)} />)}</Grid>
+        </>
+      )}
+    </>
+  )
+}
+
+export function Albums({ ctx }) {
+  const { songs } = ctx
+  const byId = (id) => songs.find((s) => s.id === id)
+  return (
+    <>
+      <Title sub="Grouped from your song details">Albums</Title>
+      <Grid>
+        {groupBy(songs, 'album').map(({ name, list }) => (
+          <Card key={name} hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={`${list[0].artist} · ${list.length} songs`} onClick={() => ctx.play(list[0], list)} />
+        ))}
+      </Grid>
+    </>
+  )
+}
+
+export function Artists({ ctx }) {
+  const { songs } = ctx
+  const byId = (id) => songs.find((s) => s.id === id)
+  return (
+    <>
+      <Title>Artists</Title>
+      <Grid>
+        {groupBy(songs, 'artist').map(({ name, list }) => (
+          <Card key={name} round hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={`${list.length} songs`} onClick={() => ctx.play(list[0], list)} />
+        ))}
+      </Grid>
+    </>
+  )
+}
+
+const pill = 'inline-flex items-center gap-2 rounded-full bg-accent text-bg px-5 py-2.5 font-bold'
+const nameInput = 'flex-1 min-w-0 rounded-full bg-raised px-4 py-2.5 outline-none focus:ring-2 focus:ring-accent'
+const songsOf = (ctx, p) => p.song_ids.map((id) => ctx.songs.find((s) => s.id === id)).filter(Boolean)
+
+function PlaylistCard({ p, ctx }) {
+  const list = songsOf(ctx, p)
+  return (
+    <div className="group rounded-xl bg-surface p-3 hover:bg-raised transition-colors">
+      <div className="relative">
+        <Link to={`/playlists/${p.id}`} aria-label={`Open ${p.name}`}><Cover hue={list[0]?.hue ?? 260} src={list.find((s) => s.cover)?.cover} className="w-full aspect-square" /></Link>
+        {list.length > 0 && (
+          <button onClick={() => ctx.play(list[0], list)} title="Play all" aria-label={`Play ${p.name}`} className="absolute right-2 bottom-2 grid place-items-center w-10 h-10 rounded-full bg-accent text-bg opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 focus-visible:opacity-100 transition">
+            <Play size={18} fill="currentColor" className="ml-0.5" />
+          </button>
+        )}
+      </div>
+      <Link to={`/playlists/${p.id}`} className="block mt-3">
+        <p className="truncate font-bold">{p.name}</p>
+        <p className="truncate text-sm text-mute">{list.length} songs</p>
+      </Link>
+    </div>
+  )
+}
+
+export function Playlists({ ctx }) {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const nav = useNavigate()
+  const create = async (e) => {
+    e.preventDefault()
+    if (!name.trim()) return
+    const p = await ctx.createPlaylist(name.trim())
+    setName(''); setOpen(false)
+    if (p) nav(`/playlists/${p.id}`)
+  }
+  return (
+    <>
+      <Title sub={`${ctx.playlists.length} playlists`}>Playlists</Title>
+      {open ? (
+        <form onSubmit={create} className="mb-6 flex max-w-md gap-2">
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder="Playlist name" aria-label="Playlist name" className={nameInput} />
+          <button className="rounded-full bg-accent text-bg px-5 font-bold">Create</button>
+          <button type="button" onClick={() => setOpen(false)} className="px-3 text-mute hover:text-ink">Cancel</button>
+        </form>
+      ) : (
+        <button onClick={() => setOpen(true)} className={`${pill} mb-6`}><Plus size={18} /> New playlist</button>
+      )}
+      {ctx.playlists.length ? (
+        <Grid>{ctx.playlists.map((p) => <PlaylistCard key={p.id} p={p} ctx={ctx} />)}</Grid>
+      ) : (
+        <Empty>No playlists yet. Create one here, or use the <Plus size={14} className="inline -mt-1" /> button next to any song.</Empty>
+      )}
+    </>
+  )
+}
+
+export function PlaylistDetail({ ctx }) {
+  const { id } = useParams()
+  const nav = useNavigate()
+  const p = ctx.playlists.find((x) => x.id === Number(id))
+  const [editing, setEditing] = useState(false)
+  const [name, setName] = useState('')
+  if (!p) return (<><Title>Playlist not found</Title><Link to="/playlists" className="font-semibold text-accent">Back to playlists</Link></>)
+  const list = songsOf(ctx, p)
+  const rename = (e) => { e.preventDefault(); if (name.trim()) ctx.renamePlaylist(p.id, name.trim()); setEditing(false) }
+  const remove = async () => { if (window.confirm(`Delete the playlist "${p.name}"? Your songs are not deleted.`)) { await ctx.deletePlaylist(p.id); nav('/playlists') } }
+  return (
+    <>
+      <div className="flex flex-col sm:flex-row sm:items-end gap-5 mb-6">
+        <Cover hue={list[0]?.hue ?? 260} src={list.find((s) => s.cover)?.cover} className="w-40 h-40 md:w-48 md:h-48 shadow-xl" />
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-mute">Playlist</p>
+          {editing ? (
+            <form onSubmit={rename} className="flex gap-2 mt-1">
+              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={100} aria-label="Playlist name" className={nameInput} />
+              <button className="rounded-full bg-accent text-bg px-4 font-bold">Save</button>
+              <button type="button" onClick={() => setEditing(false)} className="px-2 text-mute">Cancel</button>
+            </form>
+          ) : (
+            <h1 className="text-3xl md:text-5xl font-extrabold tracking-tight break-words">{p.name}</h1>
+          )}
+          <p className="mt-1 text-mute">{list.length} songs</p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button disabled={!list.length} onClick={() => ctx.play(list[0], list)} className={`${pill} disabled:opacity-50`}><Play size={18} fill="currentColor" /> Play all</button>
+            <button onClick={() => { setName(p.name); setEditing(true) }} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold"><Pencil size={16} /> Rename</button>
+            <button onClick={remove} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold"><Trash2 size={16} /> Delete</button>
+          </div>
+        </div>
+      </div>
+      {list.length ? <SongList list={list} ctx={ctx} onRemove={(s) => ctx.removeFromPlaylist(p.id, s.id)} /> : <Empty>This playlist is empty. Use the <Plus size={14} className="inline -mt-1" /> button next to a song to add it.</Empty>}
+    </>
+  )
+}
+
+export function Favourites({ ctx }) {
+  const { songs } = ctx
+  const byId = (id) => songs.find((s) => s.id === id)
+  const list = songs.filter((s) => ctx.favs.has(s.id))
+  return (
+    <>
+      <Title sub={`${list.length} songs`}>Favourites</Title>
+      {list.length ? <SongList list={list} ctx={ctx} /> : (
+        <Empty>No favourites yet. Tap the <Heart size={14} className="inline -mt-1" /> next to any song to add it here.</Empty>
+      )}
+    </>
+  )
+}
+
+export function Recent({ ctx }) {
+  const { songs } = ctx
+  const byId = (id) => songs.find((s) => s.id === id)
+  return (
+    <>
+      <Title>Recently Played</Title>
+      {ctx.recent.length ? <SongList list={ctx.recent} ctx={ctx} /> : <Empty>Nothing played yet. Songs you play will show up here.</Empty>}
+    </>
+  )
+}
+
+const gb = (b) => (b / 1073741824).toFixed(2)
+const mb = (b) => (b / 1048576).toFixed(1)
+
+export function SettingsPage({ ctx }) {
+  const [info, setInfo] = useState(null)
+  const [moving, setMoving] = useState(false)
+  const [moveMsg, setMoveMsg] = useState('')
+  const moveToCloud = async () => {
+    setMoving(true); setMoveMsg('')
+    try {
+      const r = await api.post('/storage/move-to-cloud')
+      const parts = [`Moved ${r.moved} song(s) to Backblaze.`]
+      if (r.skipped_full) parts.push(`${r.skipped_full} left on this computer because the cloud quota is full.`)
+      if (r.failed.length) parts.push(`Could not move: ${r.failed.map((f) => `${f.title} (${f.error})`).join('; ')}`)
+      setMoveMsg(parts.join(' '))
+      await ctx.refreshSongs()
+      setInfo(await api.get('/storage'))
+    } catch (e) { setMoveMsg(e.message) }
+    setMoving(false)
+  }
+  useEffect(() => { api.get('/storage').then(setInfo).catch(() => setInfo(false)) }, [ctx.songs.length])
+  const pct = info?.cloud_enabled ? Math.min(100, (info.cloud_bytes / info.cloud_quota_bytes) * 100) : 0
+  return (
+    <>
+      <Title>Settings</Title>
+      <section className="max-w-xl rounded-xl bg-surface p-5">
+        <div className="flex items-center gap-2 font-bold"><HardDrive size={18} /> Storage</div>
+        {info === false && <p className="mt-2 text-sm text-mute">The server is not reachable, so usage cannot be shown.</p>}
+        {info && info.cloud_enabled && (
+          <div className="mt-3">
+            <p className="text-sm text-mute">Cloud (Backblaze B2): {gb(info.cloud_bytes)} GB of {gb(info.cloud_quota_bytes)} GB used</p>
+            <div className="mt-2 h-2 rounded-full bg-line"><div className={`h-2 rounded-full ${pct >= 80 ? 'bg-red-400' : 'bg-accent'}`} style={{ width: `${pct}%` }} /></div>
+            {pct >= 100 && <p className="mt-2 text-sm text-red-300">Cloud storage is full. New songs are saved on the server computer only. Delete songs to free space.</p>}
+            {pct >= 80 && pct < 100 && <p className="mt-2 text-sm text-red-300">Cloud storage is almost full ({Math.round(pct)}%). Consider converting large FLAC files to MP3.</p>}
+          </div>
+        )}
+        {info && !info.cloud_enabled && (
+          <p className="mt-3 text-sm text-mute">Cloud storage is not set up, so songs are saved on the server computer only. Add your Backblaze details to the backend .env file to turn it on.</p>
+        )}
+        {info && <p className="mt-3 text-sm text-mute">On the server computer only: {info.local_songs} songs ({mb(info.local_bytes)} MB). {info.songs} songs in total.</p>}
+        {info?.cloud_enabled && info.local_songs > 0 && (
+          <button onClick={moveToCloud} disabled={moving} className="mt-3 rounded-full bg-accent text-bg px-5 py-2 font-bold disabled:opacity-60">
+            {moving ? 'Moving…' : `Move ${info.local_songs} local song(s) to Backblaze`}
+          </button>
+        )}
+        {moveMsg && <p role="status" className="mt-3 text-sm text-mute">{moveMsg}</p>}
+      </section>
+      <InstallApp />
+      <AccountSection />
+    </>
+  )
+}
+
+function AccountSection() {
+  const [cur, setCur] = useState('')
+  const [next, setNext] = useState('')
+  const [msg, setMsg] = useState('')
+  const logout = () => { saveAuth(null); window.location.reload() }
+  const change = async (e) => {
+    e.preventDefault()
+    try {
+      saveAuth(await api.send('/auth/password', { current_password: cur, new_password: next }))
+      setCur(''); setNext(''); setMsg('Password changed. Other devices have been logged out.')
+    } catch (err) { setMsg(err.message) }
+  }
+  const input = 'rounded-lg bg-raised px-4 py-2.5 outline-none focus:ring-2 focus:ring-accent'
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <p className="font-bold">Account</p>
+      <p className="mt-1 text-sm text-mute">Signed in as {getAuth()?.username}</p>
+      <button onClick={logout} className="mt-3 inline-flex items-center gap-2 rounded-full border border-line px-4 py-2 font-semibold"><LogOut size={16} /> Log out</button>
+      <form onSubmit={change} className="mt-5 flex flex-col gap-3">
+        <p className="text-sm font-semibold">Change password</p>
+        <input className={input} type="password" placeholder="Current password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} required />
+        <input className={input} type="password" placeholder="New password (at least 8 characters)" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} minLength={8} required />
+        <button className="self-start rounded-full bg-accent text-bg px-5 py-2 font-bold">Change password</button>
+        {msg && <p role="status" className="text-sm text-mute">{msg}</p>}
+      </form>
+    </section>
+  )
+}
