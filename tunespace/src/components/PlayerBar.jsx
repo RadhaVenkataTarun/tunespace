@@ -4,7 +4,7 @@ import Tip from './Tip'
 import { fmt } from '../data'
 
 export default function PlayerBar({ ctx }) {
-  const { current: s, playing, favs, toggleFav, time, duration, volume, shuffle, repeat, queueOpen, queue } = ctx
+  const { current: s, playing, favs, toggleFav, time, duration, volume, shuffle, repeat, queueOpen, queue, buffering } = ctx
   const dur = duration || s.dur
   const btn = 'p-2 text-mute hover:text-ink'
   const on = 'p-2 text-accent'
@@ -17,7 +17,7 @@ export default function PlayerBar({ ctx }) {
         <Cover hue={s.hue} src={s.cover} className="w-12 h-12 md:w-14 md:h-14" />
         <div className="min-w-0">
           <p className="truncate font-bold">{s.title}</p>
-          <p className="truncate text-sm text-mute">{s.artist}</p>
+          <p className="truncate text-sm text-mute">{s.artist}{buffering && playing && <span className="ml-2 text-xs text-accent">Buffering…</span>}</p>
         </div>
         <Tip label={fav ? 'Remove from favourites' : 'Add to favourites'} className="hidden md:inline-flex">
           <button onClick={() => toggleFav(s.id)} aria-label="Favourite" className={btn}>

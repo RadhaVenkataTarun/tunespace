@@ -28,6 +28,10 @@ const fromApi = (s) => ({
   cover: s.cover_url ? API_ORIGIN + s.cover_url : null,
 })
 
+// iPhones and iPads only let a player start by itself (next song) if that very player was started by a tap,
+// so they use one player. Other phones and computers use three, which makes the next song instant.
+const SINGLE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+
 // Tells the phone's lock screen / notification how far into the song we are.
 const syncPosition = (a) => {
   try {
@@ -39,7 +43,7 @@ export function PlayerProvider({ children }) {
   // Three audio players take turns: one plays, one has the NEXT song already loaded so it starts instantly,
   // and one is used to warm up a song while you hover over it. `audio` always means the one playing right now.
   const [engine] = useState(() => {
-    const pool = [new Audio(), new Audio(), new Audio()]
+    const pool = Array.from({ length: SINGLE ? 1 : 3 }, () => new Audio())
     const st = { i: 0, pinned: null }
     pool.forEach((el) => { el.preload = 'auto'; el.songId = null; el.lastUse = 0 })
     const audio = new Proxy({}, {
@@ -61,6 +65,7 @@ export function PlayerProvider({ children }) {
   const [recent, setRecent] = useState([])
   const [favs, setFavs] = useState(new Set())
   const [notice, setNotice] = useState('')
+  const [buffering, setBuffering] = useState(false)
   const [online, setOnline] = useState(false)
   const [uploading, setUploading] = useState(null)
   const [playlists, setPlaylists] = useState([])
@@ -92,12 +97,14 @@ export function PlayerProvider({ children }) {
   const activate = (s) => {
     let el = holder(s)
     if (el && (el.error || !el.getAttribute('src'))) load(el, s, 'auto') // a stale or failed preload: fetch again
-    if (!el) { el = pickIdle() ?? pool.find((_, k) => k !== st.i); load(el, s, 'auto') }
+    if (!el) { el = pickIdle() ?? pool.find((_, k) => k !== st.i) ?? pool[st.i]; load(el, s, 'auto') }
     if (st.pinned === el) st.pinned = null
     const old = pool[st.i]
     if (old !== el) old.pause()
     st.i = pool.indexOf(el)
-    el.preload = 'auto'; el.currentTime = 0; el.loop = live.current.repeat === 'one'; el.volume = volumeRef.current; el.lastUse = Date.now()
+    el.preload = 'auto'
+    try { el.currentTime = 0 } catch {}
+    el.loop = live.current.repeat === 'one'; el.volume = volumeRef.current; el.lastUse = Date.now()
     setDuration(el.duration && isFinite(el.duration) ? el.duration : 0); setTime(0)
   }
 
@@ -121,7 +128,7 @@ export function PlayerProvider({ children }) {
     }
     setNotice('')
     activate(s)
-    audio.play().catch(() => setNotice('Could not start playback. Press play again.'))
+    audio.play().catch((e) => setNotice(e?.name === 'NotAllowedError' ? 'Your phone blocked automatic playback. Tap Play to continue.' : 'Could not start playback. Press play again.'))
     setRecent((r) => [s, ...r.filter((x) => x.id !== s.id)].slice(0, 30))
     if (s.remote) api.post(`/recent/${s.id}`).catch(() => {})
   }
@@ -333,6 +340,9 @@ export function PlayerProvider({ children }) {
         pause: () => { if (act()) { setPlaying(false); syncPosition(el) } },
         seeked: () => act() && syncPosition(el),
         ended: () => act() && next(true),
+        waiting: () => act() && setBuffering(true),
+        playing: () => act() && setBuffering(false),
+        canplay: () => act() && setBuffering(false),
         error: () => act() && el.getAttribute('src') && setNotice('This file could not be played. Check the format and try again.'),
       }
       Object.entries(on).forEach(([e, f]) => el.addEventListener(e, f))
@@ -342,18 +352,43 @@ export function PlayerProvider({ children }) {
   }, [])
   useEffect(() => { pool.forEach((el) => { el.volume = volume }) }, [volume])
 
-  // Warm up the NEXT song a couple of seconds after a song starts, so Next and "song finished" are instant.
+  // Warm up the NEXT song so Next and "song finished" are instant. It waits until the current song is downloaded
+  // (or half played), so it never competes with the current song for a weak phone connection.
   useEffect(() => {
-    const t = setTimeout(() => {
-      if (navigator.connection?.saveData) return
+    const conn = navigator.connection
+    if (SINGLE || conn?.saveData || ['slow-2g', '2g'].includes(conn?.effectiveType)) return
+    const id = setInterval(() => {
+      const el = pool[st.i]
       const { queue: q, index: i, repeat: r } = live.current
       const nxt = i + 1 < q.length ? q[i + 1] : r === 'all' ? q[0] : null
-      if (!nxt?.src || nxt.id === q[i]?.id) return
+      if (!nxt?.src || nxt.id === q[i]?.id) return clearInterval(id)
+      const len = el.duration
+      const got = el.buffered.length ? el.buffered.end(el.buffered.length - 1) : 0
+      if (!len || !isFinite(len) || !(got >= len - 2 || el.currentTime >= len * 0.5)) return
       if (st.pinned && st.pinned.songId !== nxt.id) st.pinned = null
       prefetch(nxt, 'auto', true)
-    }, 2500)
-    return () => clearTimeout(t)
+      clearInterval(id)
+    }, 1000)
+    return () => clearInterval(id)
   }, [queue, index, repeat])
+
+  // If a song freezes for about 10 seconds (weak signal), reconnect and carry on from the same spot.
+  useEffect(() => {
+    let lastTime = -1, frozen = 0
+    const id = setInterval(() => {
+      const el = pool[st.i]
+      if (!el.getAttribute('src') || el.paused || el.ended) { frozen = 0; lastTime = el.currentTime; return }
+      frozen = el.currentTime === lastTime && el.readyState < 3 ? frozen + 1 : 0
+      lastTime = el.currentTime
+      if (frozen === 2) {
+        const t = el.currentTime
+        try { el.load(); el.currentTime = t; el.play().catch(() => {}) } catch {}
+      } else if (frozen === 5) {
+        setNotice('The connection is weak, so the song keeps pausing. It will carry on when the signal improves.')
+      }
+    }, 5000)
+    return () => clearInterval(id)
+  }, [])
   useEffect(() => { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused' }, [playing])
   useEffect(() => { document.title = playing && current?.id ? `${current.title} · ${current.artist}` : 'TuneSpace' }, [playing, current?.id])
   useEffect(() => { pool.forEach((el) => { el.loop = repeat === 'one' }) }, [repeat])
@@ -379,7 +414,7 @@ export function PlayerProvider({ children }) {
   }, [current?.id, current?.cover])
 
   const value = {
-    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, deleteSong, refreshSongs, prefetch: hoverPrefetch, cancelPrefetch, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
+    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, prefetch: hoverPrefetch, cancelPrefetch, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
     toggleFav, addFiles, setNotice, setQueueOpen,
   }
