@@ -316,6 +316,7 @@ export function SettingsPage({ ctx }) {
         )}
         {moveMsg && <p role="status" className="mt-3 text-sm text-mute">{moveMsg}</p>}
       </section>
+      <IntroSetting />
       <InstallApp />
       <AccountSection />
     </>
@@ -347,6 +348,22 @@ function AccountSection() {
         <button className="self-start rounded-full bg-accent text-bg px-5 py-2 font-bold">Change password</button>
         {msg && <p role="status" className="text-sm text-mute">{msg}</p>}
       </form>
+    </section>
+  )
+}
+
+function IntroSetting() {
+  const [on, setOn] = useState(() => { try { return localStorage.getItem('tunespace_intro') !== 'off' } catch { return true } })
+  const change = (v) => { setOn(v); try { localStorage.setItem('tunespace_intro', v ? 'on' : 'off') } catch {} }
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <label className="flex cursor-pointer items-center justify-between gap-4">
+        <span>
+          <span className="block font-bold">Opening animation</span>
+          <span className="block text-sm text-mute">Play the TuneSpace logo animation when the app opens on this device. Tap it to skip.</span>
+        </span>
+        <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} className="h-5 w-5 accent-[var(--color-accent)]" />
+      </label>
     </section>
   )
 }

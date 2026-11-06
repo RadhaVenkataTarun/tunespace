@@ -70,6 +70,7 @@ export function PlayerProvider({ children }) {
   const [uploading, setUploading] = useState(null)
   const [playlists, setPlaylists] = useState([])
   const [editing, setEditing] = useState(null)
+  const [nowOpen, setNowOpen] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
   const base = useRef(preview) // original (unshuffled) order of the active list
   const live = useRef({ queue: [], index: 0, repeat: 'off' })
@@ -414,7 +415,7 @@ export function PlayerProvider({ children }) {
   }, [current?.id, current?.cover])
 
   const value = {
-    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, prefetch: hoverPrefetch, cancelPrefetch, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
+    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, prefetch: hoverPrefetch, cancelPrefetch, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
     toggleFav, addFiles, setNotice, setQueueOpen,
   }

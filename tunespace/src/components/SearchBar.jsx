@@ -1,7 +1,7 @@
 import { Search, X } from 'lucide-react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
-// Search box at the top of every page. Typing opens the results page; the address keeps the search text.
+// Search box pinned at the top of every page. It sits OUTSIDE the scrolling area, so it never moves.
 export default function SearchBar() {
   const nav = useNavigate()
   const { pathname } = useLocation()
@@ -11,7 +11,7 @@ export default function SearchBar() {
 
   const change = (v) => nav(v ? `/search?q=${encodeURIComponent(v)}` : '/search', { replace: onSearch })
   return (
-    <div className="sticky top-0 z-20 -mx-4 md:-mx-8 mb-4 bg-bg/90 px-4 md:px-8 pb-3 pt-1 backdrop-blur">
+    <div className="shrink-0 bg-bg px-4 md:px-8 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]">
       <label className="flex max-w-xl items-center gap-3 rounded-full bg-raised px-4 py-3 focus-within:ring-2 focus-within:ring-accent">
         <Search size={20} className="shrink-0 text-mute" />
         <input

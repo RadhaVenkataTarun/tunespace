@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
 import AuthScreen from './components/AuthScreen'
+import Splash from './components/Splash'
 import { PlayerProvider } from './player'
 import { API_ORIGIN, api, getAuth, hasAuth, saveAuth, setLogoutHandler } from './api'
 import './index.css'
@@ -67,10 +68,27 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))
 }
 
+// The opening animation plays each time the app opens, unless it is switched off in Settings
+// or the device asks for less motion. It plays while the app and server are still starting.
+const introWanted = () => {
+  try { if (localStorage.getItem('tunespace_intro') === 'off') return false } catch {}
+  return !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function Root() {
+  const [intro, setIntro] = useState(introWanted)
+  return (
+    <>
+      {intro && <Splash onDone={() => setIntro(false)} />}
+      <Gate />
+    </>
+  )
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>
-      <Gate />
+      <Root />
     </BrowserRouter>
   </StrictMode>
 )

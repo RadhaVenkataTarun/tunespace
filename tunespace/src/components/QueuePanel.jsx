@@ -5,7 +5,7 @@ import Tip from './Tip'
 export default function QueuePanel({ ctx }) {
   const { queue, index, jump, removeAt, clearUpcoming, setQueueOpen } = ctx
   return (
-    <aside className="fixed z-10 right-0 top-0 bottom-36 md:bottom-24 w-full sm:w-96 overflow-y-auto bg-surface border-l border-line p-4">
+    <aside className="fixed z-10 right-0 top-0 bottom-52 md:bottom-24 w-full sm:w-96 overflow-y-auto bg-surface border-l border-line p-4">
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-xl font-bold">Queue</h2>
         <div className="flex gap-1">

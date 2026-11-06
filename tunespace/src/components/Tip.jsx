@@ -1,7 +1,8 @@
 // Small hover/focus tooltip that explains what a control does.
-export default function Tip({ label, children, className = '' }) {
+// Pass className to control how it is displayed (for example "hidden md:inline-flex"); the default is inline-flex.
+export default function Tip({ label, children, className = 'inline-flex' }) {
   return (
-    <span className={`relative inline-flex group/tip ${className}`}>
+    <span className={`relative group/tip ${className}`}>
       {children}
       <span
         role="tooltip"
