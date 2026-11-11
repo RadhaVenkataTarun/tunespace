@@ -28,9 +28,8 @@ const fromApi = (s) => ({
   cover: s.cover_url ? API_ORIGIN + s.cover_url : null,
 })
 
-// iPhones and iPads only let a player start by itself (next song) if that very player was started by a tap,
-// so they use one player. Other phones and computers use three, which makes the next song instant.
-const SINGLE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+const SAVE_KEY = 'tunespace_player'
+const readSaved = () => { try { return JSON.parse(localStorage.getItem(SAVE_KEY)) } catch { return null } }
 
 // Tells the phone's lock screen / notification how far into the song we are.
 const syncPosition = (a) => {
@@ -40,19 +39,15 @@ const syncPosition = (a) => {
 }
 
 export function PlayerProvider({ children }) {
-  // Three audio players take turns: one plays, one has the NEXT song already loaded so it starts instantly,
-  // and one is used to warm up a song while you hover over it. `audio` always means the one playing right now.
-  const [engine] = useState(() => {
-    const pool = Array.from({ length: SINGLE ? 1 : 3 }, () => new Audio())
-    const st = { i: 0, pinned: null }
-    pool.forEach((el) => { el.preload = 'auto'; el.songId = null; el.lastUse = 0 })
-    const audio = new Proxy({}, {
-      get: (_, k) => { const el = pool[st.i]; const v = el[k]; return typeof v === 'function' ? v.bind(el) : v },
-      set: (_, k, v) => { pool[st.i][k] = v; return true },
-    })
-    return { pool, st, audio }
+  // ONE audio player for the whole app. Phones keep the lock-screen controls and background playback alive best this way.
+  const [audio] = useState(() => {
+    const el = new Audio()
+    el.preload = 'auto'
+    el.setAttribute('playsinline', '')
+    el.style.display = 'none'
+    document.body.appendChild(el)
+    return el
   })
-  const { pool, st, audio } = engine
   const [songs, setSongs] = useState(preview)
   const [queue, setQueue] = useState([])
   const [index, setIndex] = useState(0)
@@ -80,42 +75,102 @@ export function PlayerProvider({ children }) {
   const volumeRef = useRef(volume)
   volumeRef.current = volume
 
+  const shuffleRef = useRef(shuffle)
+  shuffleRef.current = shuffle
   const urlOf = (s) => (s.remote ? mediaUrl(s.src) : s.src)
-  const holder = (s) => pool.find((el) => el.songId === s.id)
-  const load = (el, s, mode) => { el.songId = s.id; el.preload = mode; el.src = urlOf(s) }
-  const pickIdle = () => pool.filter((el, k) => k !== st.i && el !== st.pinned).sort((a, b) => a.lastUse - b.lastUse)[0]
 
-  // Start downloading a song in a spare player so it is ready when needed.
-  const prefetch = (s, mode, pin = false) => {
-    if (!s?.src) return
-    let el = holder(s)
-    if (!el) { el = pickIdle(); if (!el) return; load(el, s, mode) }
-    el.lastUse = Date.now()
-    if (pin) st.pinned = el
+  // The next song is downloaded in advance and kept in memory, so it starts at once even with the screen off.
+  const blobs = useRef(new Map())      // song id -> { url } when ready, { ctl } while downloading
+  const failed = useRef(new Set())     // songs that could not be pre-downloaded
+  const corsBlocked = useRef(false)    // the browser was not allowed to read the song storage
+  const [fast, setFast] = useState('unknown') // unknown | ok | blocked
+  const resumeAt = useRef(null)        // where to jump to when the saved song has loaded
+  const lastSave = useRef(0)
+
+  const nextSong = () => {
+    const { queue: q, index: i, repeat: r } = live.current
+    return i + 1 < q.length ? q[i + 1] : r === 'all' ? q[0] : null
+  }
+  const dropBlob = (id) => {
+    const b = blobs.current.get(id)
+    if (!b) return
+    b.ctl?.abort()
+    if (b.url && b.url !== audio.getAttribute('src')) URL.revokeObjectURL(b.url)
+    blobs.current.delete(id)
+  }
+  const trimBlobs = () => { // keep only the previous, current and next song in memory
+    const { queue: q, index: i } = live.current
+    const keep = new Set([q[i - 1]?.id, q[i]?.id, nextSong()?.id])
+    for (const id of [...blobs.current.keys()]) if (!keep.has(id)) dropBlob(id)
+  }
+  const fetchBlob = async (s) => {
+    if (!s?.src || !s.remote || blobs.current.has(s.id)) return
+    const ctl = new AbortController()
+    blobs.current.set(s.id, { ctl })
+    try {
+      const res = await fetch(urlOf(s), { signal: ctl.signal })
+      if (!res.ok) throw new Error(String(res.status))
+      const blob = await res.blob()
+      if (blobs.current.get(s.id)?.ctl !== ctl) return // cancelled while downloading
+      blobs.current.set(s.id, { url: URL.createObjectURL(blob) })
+      setFast('ok')
+      trimBlobs()
+    } catch (e) {
+      if (blobs.current.get(s.id)?.ctl === ctl) blobs.current.delete(s.id)
+      if (e.name === 'AbortError') return
+      if (e instanceof TypeError) { corsBlocked.current = true; setFast('blocked') } else failed.current.add(s.id)
+    }
+  }
+  // Called while a song plays: once it is downloaded (or 30% played), fetch the next one.
+  const maybePreload = () => {
+    const conn = navigator.connection
+    if (corsBlocked.current || conn?.saveData || ['slow-2g', '2g'].includes(conn?.effectiveType)) return
+    const nxt = nextSong()
+    if (!nxt?.src || nxt.id === live.current.queue[live.current.index]?.id || blobs.current.has(nxt.id) || failed.current.has(nxt.id)) return
+    const len = audio.duration
+    if (!len || !isFinite(len)) return
+    const got = audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0
+    if (got >= len - 2 || audio.currentTime >= len * 0.3) fetchBlob(nxt)
   }
 
-  // Make `s` the playing song, reusing a player that already has it loaded.
+  // Remember what is playing, so reopening the app shows the same song at the same spot.
+  const saveNow = () => {
+    try {
+      const { queue: q, index: i, repeat: r } = live.current
+      if (!q.length) return
+      localStorage.setItem(SAVE_KEY, JSON.stringify({
+        queue: q.map((s) => s.id), base: base.current.map((s) => s.id), index: i, currentId: q[i]?.id,
+        time: audio.currentTime || 0, shuffle: shuffleRef.current, repeat: r, volume: volumeRef.current,
+      }))
+    } catch {}
+  }
+  const restore = (all) => {
+    const saved = readSaved()
+    if (!saved || live.current.queue.length) return
+    const byId = new Map(all.map((s) => [s.id, s]))
+    const q = (saved.queue || []).map((id) => byId.get(id)).filter(Boolean)
+    if (!q.length) return
+    let i = q.findIndex((s) => s.id === saved.currentId)
+    if (i < 0) i = 0
+    const b = (saved.base || []).map((id) => byId.get(id)).filter(Boolean)
+    base.current = b.length ? b : q
+    live.current = { ...live.current, queue: q, index: i, repeat: saved.repeat || 'off' }
+    setQueue(q); setIndex(i); setShuffle(!!saved.shuffle); setRepeat(saved.repeat || 'off')
+    if (typeof saved.volume === 'number') setVolume(saved.volume)
+    const s = q[i]
+    if (s?.src) { resumeAt.current = saved.time || 0; audio.preload = 'metadata'; audio.src = urlOf(s); setDuration(s.dur || 0); setTime(saved.time || 0) }
+  }
+
+  // Put `s` into the player: from memory if it was downloaded in advance, otherwise stream it.
   const activate = (s) => {
-    let el = holder(s)
-    if (el && (el.error || !el.getAttribute('src'))) load(el, s, 'auto') // a stale or failed preload: fetch again
-    if (!el) { el = pickIdle() ?? pool.find((_, k) => k !== st.i) ?? pool[st.i]; load(el, s, 'auto') }
-    if (st.pinned === el) st.pinned = null
-    const old = pool[st.i]
-    if (old !== el) old.pause()
-    st.i = pool.indexOf(el)
-    el.preload = 'auto'
-    try { el.currentTime = 0 } catch {}
-    el.loop = live.current.repeat === 'one'; el.volume = volumeRef.current; el.lastUse = Date.now()
-    setDuration(el.duration && isFinite(el.duration) ? el.duration : 0); setTime(0)
+    const hit = blobs.current.get(s.id)
+    if (hit?.ctl) dropBlob(s.id) // still downloading: stream it instead of waiting
+    audio.preload = 'auto'
+    audio.src = blobs.current.get(s.id)?.url ?? urlOf(s)
+    audio.loop = live.current.repeat === 'one'; audio.volume = volumeRef.current
+    setDuration(0); setTime(0)
+    trimBlobs()
   }
-
-  const hoverTimer = useRef(null)
-  const hoverPrefetch = (s) => {
-    clearTimeout(hoverTimer.current)
-    if (!s?.src || navigator.connection?.saveData) return
-    hoverTimer.current = setTimeout(() => prefetch(s, 'metadata'), 250)
-  }
-  const cancelPrefetch = () => clearTimeout(hoverTimer.current)
 
   const start = (q, i) => {
     live.current = { ...live.current, queue: q, index: i }
@@ -254,10 +309,10 @@ export function PlayerProvider({ children }) {
         await api.del(`/songs/${id}?force=true`)
       }
     } catch (e) { return setNotice(`Could not delete: ${e.message}`) }
-    pool.forEach((el) => { if (el.songId === id && el !== pool[st.i]) { el.removeAttribute('src'); el.songId = null } })
+    dropBlob(id)
     const cur = live.current.queue[live.current.index]
     if (cur?.id === id) {
-      audio.pause(); audio.removeAttribute('src'); pool[st.i].songId = null
+      audio.pause(); audio.removeAttribute('src')
       live.current = { ...live.current, queue: [], index: 0 }
       setQueue([]); setIndex(0)
     } else {
@@ -311,14 +366,16 @@ export function PlayerProvider({ children }) {
   const removeFromPlaylist = (id, songId) => api.del(`/playlists/${id}/songs/${songId}`).then(swap).catch((e) => setNotice(`Could not remove the song: ${e.message}`))
 
   // Stop the music if the app closes (for example after logging out).
-  useEffect(() => () => pool.forEach((el) => { el.pause(); el.removeAttribute('src') }), [])
+  useEffect(() => () => { audio.pause(); audio.removeAttribute('src') }, [])
 
   // Load the saved library when the app opens.
   useEffect(() => {
     api.get('/songs')
       .then(async (list) => {
         const [favList, recList, pls] = await Promise.all([api.get('/favourites'), api.get('/recent'), api.get('/playlists')])
-        setSongs(list.map(fromApi)); setFavs(new Set(favList.map((s) => s.id))); setRecent(recList.map(fromApi)); setPlaylists(pls)
+        const mapped = list.map(fromApi)
+        setSongs(mapped); setFavs(new Set(favList.map((s) => s.id))); setRecent(recList.map(fromApi)); setPlaylists(pls)
+        restore(mapped)
         setOnline(true)
         // Open the connection to the song storage early, so the first song starts sooner.
         api.get('/storage').then((i) => {
@@ -332,52 +389,56 @@ export function PlayerProvider({ children }) {
   }, [])
 
   useEffect(() => {
-    const cleanups = pool.map((el) => {
-      const act = () => pool[st.i] === el // only the player that is playing now may change the screen
-      const on = {
-        timeupdate: () => act() && setTime(el.currentTime),
-        loadedmetadata: () => { if (act()) { setDuration(el.duration || 0); syncPosition(el) } },
-        play: () => { if (act()) { setPlaying(true); syncPosition(el) } },
-        pause: () => { if (act()) { setPlaying(false); syncPosition(el) } },
-        seeked: () => act() && syncPosition(el),
-        ended: () => act() && next(true),
-        waiting: () => act() && setBuffering(true),
-        playing: () => act() && setBuffering(false),
-        canplay: () => act() && setBuffering(false),
-        error: () => act() && el.getAttribute('src') && setNotice('This file could not be played. Check the format and try again.'),
-      }
-      Object.entries(on).forEach(([e, f]) => el.addEventListener(e, f))
-      return () => Object.entries(on).forEach(([e, f]) => el.removeEventListener(e, f))
-    })
-    return () => cleanups.forEach((c) => c())
+    const on = {
+      timeupdate: () => {
+        setTime(audio.currentTime)
+        maybePreload()
+        if (Date.now() - lastSave.current > 3000) { lastSave.current = Date.now(); saveNow() }
+      },
+      loadedmetadata: () => {
+        setDuration(audio.duration || 0)
+        if (resumeAt.current != null) { // reopening the app: jump back to where the song was
+          try { audio.currentTime = resumeAt.current } catch {}
+          setTime(resumeAt.current); resumeAt.current = null
+        }
+        syncPosition(audio)
+      },
+      play: () => { setPlaying(true); syncPosition(audio) },
+      pause: () => { setPlaying(false); syncPosition(audio); saveNow() },
+      seeked: () => syncPosition(audio),
+      ended: () => next(true),
+      waiting: () => setBuffering(true),
+      playing: () => setBuffering(false),
+      canplay: () => setBuffering(false),
+      error: () => {
+        const src = audio.getAttribute('src') || ''
+        const s = live.current.queue[live.current.index]
+        if (src.startsWith('blob:') && s) { // the in-memory copy failed: stream the song instead
+          const t = audio.currentTime
+          audio.src = urlOf(s); try { audio.currentTime = t } catch {}
+          audio.play().catch(() => {})
+          return
+        }
+        if (src) setNotice('This file could not be played. Check the format and try again.')
+      },
+    }
+    Object.entries(on).forEach(([e, f]) => audio.addEventListener(e, f))
+    const leaving = () => { if (document.visibilityState === 'hidden') saveNow() }
+    document.addEventListener('visibilitychange', leaving)
+    window.addEventListener('pagehide', saveNow)
+    return () => {
+      Object.entries(on).forEach(([e, f]) => audio.removeEventListener(e, f))
+      document.removeEventListener('visibilitychange', leaving); window.removeEventListener('pagehide', saveNow)
+    }
   }, [])
-  useEffect(() => { pool.forEach((el) => { el.volume = volume }) }, [volume])
-
-  // Warm up the NEXT song so Next and "song finished" are instant. It waits until the current song is downloaded
-  // (or half played), so it never competes with the current song for a weak phone connection.
-  useEffect(() => {
-    const conn = navigator.connection
-    if (SINGLE || conn?.saveData || ['slow-2g', '2g'].includes(conn?.effectiveType)) return
-    const id = setInterval(() => {
-      const el = pool[st.i]
-      const { queue: q, index: i, repeat: r } = live.current
-      const nxt = i + 1 < q.length ? q[i + 1] : r === 'all' ? q[0] : null
-      if (!nxt?.src || nxt.id === q[i]?.id) return clearInterval(id)
-      const len = el.duration
-      const got = el.buffered.length ? el.buffered.end(el.buffered.length - 1) : 0
-      if (!len || !isFinite(len) || !(got >= len - 2 || el.currentTime >= len * 0.5)) return
-      if (st.pinned && st.pinned.songId !== nxt.id) st.pinned = null
-      prefetch(nxt, 'auto', true)
-      clearInterval(id)
-    }, 1000)
-    return () => clearInterval(id)
-  }, [queue, index, repeat])
+  useEffect(() => { audio.volume = volume }, [volume])
+  useEffect(() => { saveNow() }, [queue, index, shuffle, repeat, volume])
 
   // If a song freezes for about 10 seconds (weak signal), reconnect and carry on from the same spot.
   useEffect(() => {
     let lastTime = -1, frozen = 0
     const id = setInterval(() => {
-      const el = pool[st.i]
+      const el = audio
       if (!el.getAttribute('src') || el.paused || el.ended) { frozen = 0; lastTime = el.currentTime; return }
       frozen = el.currentTime === lastTime && el.readyState < 3 ? frozen + 1 : 0
       lastTime = el.currentTime
@@ -390,9 +451,7 @@ export function PlayerProvider({ children }) {
     }, 5000)
     return () => clearInterval(id)
   }, [])
-  useEffect(() => { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused' }, [playing])
-  useEffect(() => { document.title = playing && current?.id ? `${current.title} · ${current.artist}` : 'TuneSpace' }, [playing, current?.id])
-  useEffect(() => { pool.forEach((el) => { el.loop = repeat === 'one' }) }, [repeat])
+  useEffect(() => { audio.loop = repeat === 'one' }, [repeat])
 
   // Lock-screen / notification controls and background playback where the browser supports it.
   useEffect(() => {
@@ -415,7 +474,7 @@ export function PlayerProvider({ children }) {
   }, [current?.id, current?.cover])
 
   const value = {
-    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, prefetch: hoverPrefetch, cancelPrefetch, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
+    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
     toggleFav, addFiles, setNotice, setQueueOpen,
   }

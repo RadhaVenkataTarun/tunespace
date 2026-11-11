@@ -12,7 +12,7 @@ export default function SongList({ list, ctx, onRemove }) {
       {list.map((s) => {
         const active = current.id === s.id
         return (
-          <li key={s.id} onPointerEnter={(e) => e.pointerType === 'mouse' && ctx.prefetch?.(s)} onPointerLeave={() => ctx.cancelPrefetch?.()} className="group flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70">
+          <li key={s.id} className="group flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70">
             <button
               onClick={() => play(s, list)}
               aria-label={`Play ${s.title}`}

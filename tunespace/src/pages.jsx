@@ -316,6 +316,7 @@ export function SettingsPage({ ctx }) {
         )}
         {moveMsg && <p role="status" className="mt-3 text-sm text-mute">{moveMsg}</p>}
       </section>
+      <FastSwitchSetting ctx={ctx} />
       <IntroSetting />
       <InstallApp />
       <AccountSection />
@@ -364,6 +365,28 @@ function IntroSetting() {
         </span>
         <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} className="h-5 w-5 accent-[var(--color-accent)]" />
       </label>
+    </section>
+  )
+}
+
+function FastSwitchSetting({ ctx }) {
+  const s = ctx.fastSwitch
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <p className="font-bold">Fast song switching</p>
+      {s === 'ok' && <p className="mt-2 text-sm text-mute">Working. The next song is loaded in advance, so it starts at once, even with the screen off.</p>}
+      {s === 'unknown' && <p className="mt-2 text-sm text-mute">Not tested yet. Play a song for a few seconds and come back to see the result.</p>}
+      {s === 'blocked' && (
+        <div className="mt-2 text-sm text-mute">
+          <p>Not available yet: your song storage does not allow the app to load songs in advance, so each new song waits 2 to 3 seconds. One setting in Backblaze fixes it:</p>
+          <ol className="mt-2 list-decimal space-y-1 pl-5">
+            <li>Sign in to Backblaze and open <b>Buckets</b>, then your bucket, then <b>CORS Rules</b>.</li>
+            <li>Choose <b>Share everything in this bucket with every origin</b> and apply it to the <b>S3-compatible API</b>.</li>
+            <li>Save, then reload TuneSpace and play a song.</li>
+          </ol>
+          <p className="mt-2">Your songs stay private: they still need the signed link that only your login creates.</p>
+        </div>
+      )}
     </section>
   )
 }
