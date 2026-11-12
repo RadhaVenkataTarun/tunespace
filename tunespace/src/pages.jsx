@@ -4,6 +4,7 @@ import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut } from 'lu
 import { groupBy } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth } from './api'
+import { readLog, clearLog } from './player'
 import AddSongs from './components/AddSongs'
 import Cover from './components/Cover'
 import SongList from './components/SongList'
@@ -317,6 +318,7 @@ export function SettingsPage({ ctx }) {
         {moveMsg && <p role="status" className="mt-3 text-sm text-mute">{moveMsg}</p>}
       </section>
       <FastSwitchSetting ctx={ctx} />
+      <PlaybackLog />
       <IntroSetting />
       <InstallApp />
       <AccountSection />
@@ -349,6 +351,29 @@ function AccountSection() {
         <button className="self-start rounded-full bg-accent text-bg px-5 py-2 font-bold">Change password</button>
         {msg && <p role="status" className="text-sm text-mute">{msg}</p>}
       </form>
+    </section>
+  )
+}
+
+function PlaybackLog() {
+  const [lines, setLines] = useState(readLog)
+  const [msg, setMsg] = useState('')
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(lines.join('\n')); setMsg('Copied. Paste it in your message.') } catch { setMsg('Could not copy. Select the text and copy it by hand.') }
+  }
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <p className="font-bold">Playback log</p>
+      <p className="mt-1 text-sm text-mute">What the player did, including while the screen was locked. Useful if songs stop in the background. Kept on this device only.</p>
+      <div className="mt-3 max-h-64 overflow-auto rounded-lg bg-raised p-3 font-mono text-xs leading-relaxed text-mute">
+        {lines.length ? [...lines].reverse().map((l, i) => <p key={i} className="whitespace-pre-wrap break-words">{l}</p>) : <p>Nothing yet. Play a few songs and come back.</p>}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button onClick={() => setLines(readLog())} className="rounded-full border border-line px-4 py-2 text-sm font-semibold">Refresh</button>
+        <button onClick={copy} disabled={!lines.length} className="rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-50">Copy</button>
+        <button onClick={() => { clearLog(); setLines([]); setMsg('') }} className="rounded-full border border-line px-4 py-2 text-sm font-semibold">Clear</button>
+      </div>
+      {msg && <p role="status" className="mt-2 text-sm text-mute">{msg}</p>}
     </section>
   )
 }

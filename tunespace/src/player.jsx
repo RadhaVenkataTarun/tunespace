@@ -38,6 +38,33 @@ const syncPosition = (a) => {
   } catch {}
 }
 
+// A small diary of what the player did (kept on this device only). Settings shows it, so a problem that only
+// happens with the screen locked can be read afterwards.
+const LOG_KEY = 'tunespace_playlog'
+export const readLog = () => { try { return JSON.parse(localStorage.getItem(LOG_KEY)) || [] } catch { return [] } }
+export const clearLog = () => { try { localStorage.removeItem(LOG_KEY) } catch {} }
+const log = (event, detail = '') => {
+  try {
+    const t = new Date()
+    const entry = `${t.toLocaleTimeString()} ${document.visibilityState === 'hidden' ? '[locked]' : '[screen on]'} ${event}${detail ? ` ${detail}` : ''}`
+    localStorage.setItem(LOG_KEY, JSON.stringify([...readLog(), entry].slice(-150)))
+  } catch {}
+}
+
+// Lock-screen / notification details. Set directly (not after a React render), because with the screen locked
+// the phone only keeps the media notification while the details and the "playing" state stay continuous.
+const setSessionInfo = (s) => {
+  const ms = navigator.mediaSession
+  if (!ms || !s || !window.MediaMetadata) return
+  try {
+    ms.metadata = new MediaMetadata({
+      title: s.title, artist: s.artist, album: s.album || '',
+      artwork: s.cover ? [{ src: mediaUrl(s.cover), sizes: '512x512' }] : [{ src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' }],
+    })
+  } catch {}
+}
+const setSessionState = (state) => { try { if (navigator.mediaSession) navigator.mediaSession.playbackState = state } catch {} }
+
 export function PlayerProvider({ children }) {
   // ONE audio player for the whole app. Phones keep the lock-screen controls and background playback alive best this way.
   const [audio] = useState(() => {
@@ -88,6 +115,7 @@ export function PlayerProvider({ children }) {
   const corsBlocked = useRef(false)    // the browser is not allowed to read the song storage
   const [fast, setFast] = useState('unknown') // unknown | ok | blocked
   const resumeAt = useRef(null)        // where to jump to once the song has loaded
+  const pendingPlay = useRef(false)    // the phone refused to start a song by itself; start it at the next chance
   const lastSave = useRef(0)
 
   const upcoming = (n) => {
@@ -107,9 +135,9 @@ export function PlayerProvider({ children }) {
     if (b.url && b.url !== audio.getAttribute('src')) URL.revokeObjectURL(b.url)
     blobs.current.delete(id)
   }
-  const trimBlobs = () => { // keep the previous, current and upcoming songs only
+  const trimBlobs = () => { // keep the current and upcoming songs only (less memory, so the phone is less likely to stop the app)
     const { queue: q, index: i } = live.current
-    const keep = new Set([q[i - 1]?.id, q[i]?.id, ...upcoming(aheadCount()).map((s) => s.id)])
+    const keep = new Set([q[i]?.id, ...upcoming(aheadCount()).map((s) => s.id)])
     for (const id of [...blobs.current.keys()]) if (!keep.has(id)) dropBlob(id)
   }
   const fetchBlob = async (s) => {
@@ -186,6 +214,9 @@ export function PlayerProvider({ children }) {
 
   // Put `s` into the player: from memory if it was downloaded in advance, otherwise stream it.
   const activate = (s) => {
+    // Lock screen first: the new song's details and "still playing" are in place before the old song is swapped out.
+    setSessionInfo(s)
+    setSessionState('playing')
     const hit = blobs.current.get(s.id)
     if (hit?.ctl) dropBlob(s.id) // still downloading: stream it instead of waiting
     audio.preload = 'auto'
@@ -196,7 +227,7 @@ export function PlayerProvider({ children }) {
     ensureAhead()
   }
 
-  const start = (q, i) => {
+  const start = (q, i, auto = false) => {
     live.current = { ...live.current, queue: q, index: i }
     setQueue(q); setIndex(i)
     const s = q[i]
@@ -208,7 +239,23 @@ export function PlayerProvider({ children }) {
     }
     setNotice('')
     activate(s)
-    audio.play().catch((e) => setNotice(e?.name === 'NotAllowedError' ? 'Your phone blocked automatic playback. Tap Play to continue.' : 'Could not start playback. Press play again.'))
+    const fromMemory = (audio.getAttribute('src') || '').startsWith('blob:')
+    log(auto ? 'next song started by itself' : 'song started', `#${i + 1} "${s.title}" (${fromMemory ? 'from memory' : 'streaming'})`)
+    pendingPlay.current = false
+    audio.play().catch((e) => {
+      log('the phone refused to play', `${e?.name || 'error'} (${fromMemory ? 'from memory' : 'streaming'})`)
+      if (live.current.queue[live.current.index]?.id !== s.id) return // another song was chosen meanwhile
+      const retry = () => {
+        pendingPlay.current = true // play it as soon as the app is opened or Play is pressed
+        setSessionState('paused')
+        setNotice(e?.name === 'NotAllowedError' ? 'Your phone paused the music. Tap Play to continue.' : 'Could not start the next song. Tap Play to continue.')
+      }
+      if (fromMemory && e?.name !== 'AbortError') { // second try: stream the song instead of the in-memory copy
+        dropBlob(s.id)
+        audio.src = urlOf(s)
+        audio.play().then(() => log('second try worked', 'streaming')).catch(retry)
+      } else retry()
+    })
     setRecent((r) => [s, ...r.filter((x) => x.id !== s.id)].slice(0, 30))
     if (s.remote) api.post(`/recent/${s.id}`).catch(() => {})
   }
@@ -239,10 +286,12 @@ export function PlayerProvider({ children }) {
   const next = (auto = false) => {
     const { queue: q, index: i, repeat: r } = live.current
     if (!q.length) return
-    if (i + 1 < q.length) return start(q, i + 1)
-    if (r === 'all' || !auto) return start(q, 0) // Next button wraps to the first song
+    if (i + 1 < q.length) return start(q, i + 1, auto)
+    if (r === 'all' || !auto) return start(q, 0, auto) // Next button wraps to the first song
     audio.pause() // a song finishing on its own stops at the end of the queue
     audio.currentTime = 0
+    setPlaying(false); setSessionState('paused'); saveNow()
+    log('end of the queue')
   }
 
   const prev = () => {
@@ -434,20 +483,27 @@ export function PlayerProvider({ children }) {
         }
         syncPosition(audio)
       },
-      play: () => { setPlaying(true); syncPosition(audio) },
-      pause: () => { setPlaying(false); syncPosition(audio); saveNow() },
+      play: () => { pendingPlay.current = false; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
+      pause: () => {
+        // A song reaching its end also fires "pause". The next song starts straight away, so the lock screen
+        // keeps saying "playing"; otherwise the phone may remove the media notification in between.
+        if (audio.ended) return
+        setPlaying(false); setSessionState('paused'); syncPosition(audio); saveNow()
+      },
       seeked: () => syncPosition(audio),
-      ended: () => next(true),
+      ended: () => { log('song finished'); next(true) },
       waiting: () => setBuffering(true),
       playing: () => setBuffering(false),
       canplay: () => setBuffering(false),
       error: () => {
         const src = audio.getAttribute('src') || ''
         const s = live.current.queue[live.current.index]
+        log('player error', `code ${audio.error?.code ?? '?'} (${src.startsWith('blob:') ? 'from memory' : 'streaming'})`)
         if (src.startsWith('blob:') && s) { // the in-memory copy failed: stream the song instead
           const t = audio.currentTime
+          dropBlob(s.id)
           audio.src = urlOf(s); try { audio.currentTime = t } catch {}
-          audio.play().catch(() => {})
+          audio.play().catch((e) => { log('the phone refused to play', e?.name || 'error'); pendingPlay.current = true })
           return
         }
         if (src) setNotice('This file could not be played. Check the format and try again.')
@@ -455,10 +511,12 @@ export function PlayerProvider({ children }) {
     }
     Object.entries(on).forEach(([e, f]) => audio.addEventListener(e, f))
     const onVisibility = () => {
+      log(document.visibilityState === 'hidden' ? 'screen locked / app hidden' : 'app visible again')
       if (document.visibilityState === 'hidden') { saveNow(); ensureAhead(true) } // screen going off: load ahead NOW
       else {
         setPlaying(!audio.paused) // back on screen: show what is really happening
         if (audio.ended && !audio.loop) next(true) // the song ended while the phone had paused the page: carry on
+        else if (pendingPlay.current && audio.paused) audio.play().catch(() => {}) // the phone refused earlier: try again now
         ensureAhead()
       }
     }
@@ -493,25 +551,27 @@ export function PlayerProvider({ children }) {
   }, [])
   useEffect(() => { audio.loop = repeat === 'one' }, [repeat])
 
-  // Lock-screen / notification controls and background playback where the browser supports it.
+  // Lock-screen / notification buttons. Registered ONCE, so they never disappear between songs;
+  // they always call the newest version of the player functions.
+  const actions = useRef({})
+  actions.current = { toggle, prev, next, seek }
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !current) return
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: current.title, artist: current.artist, album: current.album,
-      artwork: current.cover ? [{ src: mediaUrl(current.cover), sizes: '600x600' }] : [],
-    })
+    if (!('mediaSession' in navigator)) return
+    const a = () => actions.current
     const h = {
-      play: () => { if (audio.paused) toggle() },
-      pause: () => audio.pause(),
+      play: () => { log('lock screen: play'); if (audio.paused) a().toggle() },
+      pause: () => { log('lock screen: pause'); audio.pause() },
       stop: () => { audio.pause(); audio.currentTime = 0 },
-      previoustrack: prev,
-      nexttrack: () => next(false),
-      seekto: (d) => seek(d.seekTime),
-      seekbackward: (d) => seek(Math.max(0, audio.currentTime - (d.seekOffset || 10))),
-      seekforward: (d) => seek(Math.min(audio.duration || 0, audio.currentTime + (d.seekOffset || 10))),
+      previoustrack: () => { log('lock screen: previous'); a().prev() },
+      nexttrack: () => { log('lock screen: next'); a().next(false) },
+      seekto: (d) => a().seek(d.seekTime),
+      seekbackward: (d) => a().seek(Math.max(0, audio.currentTime - (d.seekOffset || 10))),
+      seekforward: (d) => a().seek(Math.min(audio.duration || 0, audio.currentTime + (d.seekOffset || 10))),
     }
     Object.entries(h).forEach(([k, f]) => { try { navigator.mediaSession.setActionHandler(k, f) } catch {} })
-  }, [current?.id, current?.cover])
+  }, [])
+  // Song details also change after editing a song or reopening the app.
+  useEffect(() => { if (current?.id) setSessionInfo(current) }, [current?.id, current?.cover, current?.title, current?.artist])
 
   const value = {
     songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
