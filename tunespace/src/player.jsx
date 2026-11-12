@@ -79,17 +79,26 @@ export function PlayerProvider({ children }) {
   shuffleRef.current = shuffle
   const urlOf = (s) => (s.remote ? mediaUrl(s.src) : s.src)
 
-  // The next song is downloaded in advance and kept in memory, so it starts at once even with the screen off.
+  // How many songs ahead are kept in memory (changeable in Settings).
+  const aheadCount = () => { try { const n = Number(localStorage.getItem('tunespace_ahead')); return n >= 1 && n <= 4 ? n : 2 } catch { return 2 } }
+
+  // Upcoming songs are downloaded into memory ahead of time, so each one starts at once even with the screen off.
   const blobs = useRef(new Map())      // song id -> { url } when ready, { ctl } while downloading
-  const failed = useRef(new Set())     // songs that could not be pre-downloaded
-  const corsBlocked = useRef(false)    // the browser was not allowed to read the song storage
+  const failedAt = useRef(new Map())   // song id -> when a download last failed (tried again after a few seconds)
+  const corsBlocked = useRef(false)    // the browser is not allowed to read the song storage
   const [fast, setFast] = useState('unknown') // unknown | ok | blocked
-  const resumeAt = useRef(null)        // where to jump to when the saved song has loaded
+  const resumeAt = useRef(null)        // where to jump to once the song has loaded
   const lastSave = useRef(0)
 
-  const nextSong = () => {
+  const upcoming = (n) => {
     const { queue: q, index: i, repeat: r } = live.current
-    return i + 1 < q.length ? q[i + 1] : r === 'all' ? q[0] : null
+    const out = []
+    for (let k = 1; k <= n; k++) {
+      const j = i + k
+      const s = j < q.length ? q[j] : r === 'all' ? q[j - q.length] : null
+      if (s && s.id !== q[i]?.id && !out.includes(s)) out.push(s)
+    }
+    return out
   }
   const dropBlob = (id) => {
     const b = blobs.current.get(id)
@@ -98,13 +107,12 @@ export function PlayerProvider({ children }) {
     if (b.url && b.url !== audio.getAttribute('src')) URL.revokeObjectURL(b.url)
     blobs.current.delete(id)
   }
-  const trimBlobs = () => { // keep only the previous, current and next song in memory
+  const trimBlobs = () => { // keep the previous, current and upcoming songs only
     const { queue: q, index: i } = live.current
-    const keep = new Set([q[i - 1]?.id, q[i]?.id, nextSong()?.id])
+    const keep = new Set([q[i - 1]?.id, q[i]?.id, ...upcoming(aheadCount()).map((s) => s.id)])
     for (const id of [...blobs.current.keys()]) if (!keep.has(id)) dropBlob(id)
   }
   const fetchBlob = async (s) => {
-    if (!s?.src || !s.remote || blobs.current.has(s.id)) return
     const ctl = new AbortController()
     blobs.current.set(s.id, { ctl })
     try {
@@ -115,22 +123,37 @@ export function PlayerProvider({ children }) {
       blobs.current.set(s.id, { url: URL.createObjectURL(blob) })
       setFast('ok')
       trimBlobs()
+      ensureAhead() // carry on with the song after that
     } catch (e) {
       if (blobs.current.get(s.id)?.ctl === ctl) blobs.current.delete(s.id)
       if (e.name === 'AbortError') return
-      if (e instanceof TypeError) { corsBlocked.current = true; setFast('blocked') } else failed.current.add(s.id)
+      if (e instanceof TypeError) {
+        // Either the storage does not let the browser read songs (needs the Backblaze CORS setting) or the signal dropped.
+        // A request that only asks "is it there?" succeeds in the first case and fails in the second.
+        let reachable = false
+        try { const probe = new AbortController(); await fetch(urlOf(s), { mode: 'no-cors', signal: probe.signal }); probe.abort(); reachable = true } catch {}
+        if (reachable) { corsBlocked.current = true; setFast('blocked'); return }
+      }
+      failedAt.current.set(s.id, Date.now())
     }
   }
-  // Called while a song plays: once it is downloaded (or 30% played), fetch the next one.
-  const maybePreload = () => {
+  // Starts downloading the next song that is not in memory yet (one at a time).
+  const ensureAhead = (force = false) => {
     const conn = navigator.connection
     if (corsBlocked.current || conn?.saveData || ['slow-2g', '2g'].includes(conn?.effectiveType)) return
-    const nxt = nextSong()
-    if (!nxt?.src || nxt.id === live.current.queue[live.current.index]?.id || blobs.current.has(nxt.id) || failed.current.has(nxt.id)) return
-    const len = audio.duration
-    if (!len || !isFinite(len)) return
-    const got = audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0
-    if (got >= len - 2 || audio.currentTime >= len * 0.3) fetchBlob(nxt)
+    if ([...blobs.current.values()].some((b) => b.ctl)) return
+    if (!force && document.visibilityState === 'visible') { // on screen: let the current song finish downloading first
+      const len = audio.duration
+      if (!len || !isFinite(len)) return
+      const got = audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0
+      if (!(got >= len - 2 || audio.currentTime >= len * 0.3)) return
+    }
+    for (const s of upcoming(aheadCount())) {
+      if (!s.src || !s.remote || blobs.current.has(s.id)) continue
+      if (Date.now() - (failedAt.current.get(s.id) ?? 0) < 15000) continue
+      fetchBlob(s)
+      return
+    }
   }
 
   // Remember what is playing, so reopening the app shows the same song at the same spot.
@@ -170,6 +193,7 @@ export function PlayerProvider({ children }) {
     audio.loop = live.current.repeat === 'one'; audio.volume = volumeRef.current
     setDuration(0); setTime(0)
     trimBlobs()
+    ensureAhead()
   }
 
   const start = (q, i) => {
@@ -192,8 +216,15 @@ export function PlayerProvider({ children }) {
   const toggle = () => {
     const cur = live.current.queue[live.current.index]
     if (!cur || !cur.src) return play(cur || songs[0])
-    if (audio.paused) audio.play().catch(() => setNotice('Could not resume playback.'))
-    else audio.pause()
+    if (!audio.paused) return audio.pause()
+    const broken = !audio.getAttribute('src') || audio.error || audio.networkState === 3
+    if (broken) { resumeAt.current = audio.ended ? 0 : audio.currentTime || resumeAt.current || 0; activate(cur) }
+    audio.play().catch((e) => {
+      // the in-memory copy or the connection failed: reload the song and carry on from the same place
+      resumeAt.current = audio.currentTime || 0
+      audio.src = urlOf(cur)
+      audio.play().catch(() => setNotice(e?.name === 'NotAllowedError' ? 'Your phone blocked playback. Tap Play again.' : 'Could not play. Check your connection and tap Play again.'))
+    })
   }
 
   const play = (s, list = songs) => {
@@ -392,7 +423,7 @@ export function PlayerProvider({ children }) {
     const on = {
       timeupdate: () => {
         setTime(audio.currentTime)
-        maybePreload()
+        ensureAhead()
         if (Date.now() - lastSave.current > 3000) { lastSave.current = Date.now(); saveNow() }
       },
       loadedmetadata: () => {
@@ -423,12 +454,21 @@ export function PlayerProvider({ children }) {
       },
     }
     Object.entries(on).forEach(([e, f]) => audio.addEventListener(e, f))
-    const leaving = () => { if (document.visibilityState === 'hidden') saveNow() }
-    document.addEventListener('visibilitychange', leaving)
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') { saveNow(); ensureAhead(true) } // screen going off: load ahead NOW
+      else {
+        setPlaying(!audio.paused) // back on screen: show what is really happening
+        if (audio.ended && !audio.loop) next(true) // the song ended while the phone had paused the page: carry on
+        ensureAhead()
+      }
+    }
+    const online = () => ensureAhead()
+    document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', saveNow)
+    window.addEventListener('online', online)
     return () => {
       Object.entries(on).forEach(([e, f]) => audio.removeEventListener(e, f))
-      document.removeEventListener('visibilitychange', leaving); window.removeEventListener('pagehide', saveNow)
+      document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('pagehide', saveNow); window.removeEventListener('online', online)
     }
   }, [])
   useEffect(() => { audio.volume = volume }, [volume])
@@ -461,7 +501,7 @@ export function PlayerProvider({ children }) {
       artwork: current.cover ? [{ src: mediaUrl(current.cover), sizes: '600x600' }] : [],
     })
     const h = {
-      play: () => (audio.getAttribute('src') ? audio.play().catch(() => {}) : toggle()),
+      play: () => { if (audio.paused) toggle() },
       pause: () => audio.pause(),
       stop: () => { audio.pause(); audio.currentTime = 0 },
       previoustrack: prev,

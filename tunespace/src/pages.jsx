@@ -374,6 +374,12 @@ function FastSwitchSetting({ ctx }) {
   return (
     <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
       <p className="font-bold">Fast song switching</p>
+      <label className="mt-2 flex items-center justify-between gap-4 text-sm">
+        <span className="text-mute">Songs to load ahead (more is safer with the screen off, but uses more data)</span>
+        <select defaultValue={(() => { try { return localStorage.getItem('tunespace_ahead') || '2' } catch { return '2' } })()} onChange={(e) => { try { localStorage.setItem('tunespace_ahead', e.target.value) } catch {} }} className="rounded-lg bg-raised px-3 py-2">
+          {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+      </label>
       {s === 'ok' && <p className="mt-2 text-sm text-mute">Working. The next song is loaded in advance, so it starts at once, even with the screen off.</p>}
       {s === 'unknown' && <p className="mt-2 text-sm text-mute">Not tested yet. Play a song for a few seconds and come back to see the result.</p>}
       {s === 'blocked' && (
