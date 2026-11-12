@@ -374,6 +374,15 @@ function PlaybackLog() {
         <button onClick={() => { clearLog(); setLines([]); setMsg('') }} className="rounded-full border border-line px-4 py-2 text-sm font-semibold">Clear</button>
       </div>
       {msg && <p role="status" className="mt-2 text-sm text-mute">{msg}</p>}
+      <div className="mt-4 text-sm text-mute">
+        <p><b className="text-ink">APP WAS CLOSED BY THE PHONE</b> means Android stopped TuneSpace to save battery or memory. To prevent it:</p>
+        <ol className="mt-1 list-decimal space-y-1 pl-5">
+          <li>Phone Settings → Apps → <b>Chrome</b> → Battery → <b>Unrestricted</b> (the installed app runs inside Chrome).</li>
+          <li>On Xiaomi, Redmi, Vivo, Oppo, Realme or OnePlus also turn on <b>Autostart</b> for Chrome, and lock TuneSpace in the recent-apps screen.</li>
+          <li>In Settings above, set <b>Songs to load ahead</b> to 1 to use less memory.</li>
+        </ol>
+        <p className="mt-2"><b className="text-ink">PAUSED BY THE PHONE</b> means another app, a call, a notification sound or a headphone / Bluetooth disconnect took the sound.</p>
+      </div>
     </section>
   )
 }

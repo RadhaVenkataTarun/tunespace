@@ -29,6 +29,7 @@ const fromApi = (s) => ({
 })
 
 const SAVE_KEY = 'tunespace_player'
+const fmtTime = (t = 0) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`
 const readSaved = () => { try { return JSON.parse(localStorage.getItem(SAVE_KEY)) } catch { return null } }
 
 // Tells the phone's lock screen / notification how far into the song we are.
@@ -116,6 +117,8 @@ export function PlayerProvider({ children }) {
   const [fast, setFast] = useState('unknown') // unknown | ok | blocked
   const resumeAt = useRef(null)        // where to jump to once the song has loaded
   const pendingPlay = useRef(false)    // the phone refused to start a song by itself; start it at the next chance
+  const pauseBy = useRef('')           // who asked for the next pause: 'you', 'lock screen', or 'switch' (changing the source)
+  const closing = useRef(false)        // the app is being closed normally (not stopped by the phone)
   const lastSave = useRef(0)
 
   const upcoming = (n) => {
@@ -192,6 +195,7 @@ export function PlayerProvider({ children }) {
       localStorage.setItem(SAVE_KEY, JSON.stringify({
         queue: q.map((s) => s.id), base: base.current.map((s) => s.id), index: i, currentId: q[i]?.id,
         time: audio.currentTime || 0, shuffle: shuffleRef.current, repeat: r, volume: volumeRef.current,
+        playing: !audio.paused || pendingPlay.current, closed: closing.current, at: Date.now(),
       }))
     } catch {}
   }
@@ -210,6 +214,16 @@ export function PlayerProvider({ children }) {
     if (typeof saved.volume === 'number') setVolume(saved.volume)
     const s = q[i]
     if (s?.src) { resumeAt.current = saved.time || 0; audio.preload = 'metadata'; audio.src = urlOf(s); setDuration(s.dur || 0); setTime(saved.time || 0) }
+    const at = `"${s?.title}" at ${fmtTime(saved.time)}`
+    if (saved.playing && !saved.closed) {
+      // The music was playing and the app did not close normally: the phone stopped TuneSpace in the background.
+      log('APP WAS CLOSED BY THE PHONE while music was playing', `(last seen ${saved.at ? new Date(saved.at).toLocaleTimeString() : '?'}, ${at})`)
+      if (s?.src && Date.now() - (saved.at || 0) < 30 * 60 * 1000) { // carry on if it happened in the last 30 minutes
+        setSessionInfo(s)
+        audio.play().then(() => log('carried on playing after the phone closed the app'))
+          .catch(() => setNotice('Your phone closed TuneSpace in the background, so the music stopped. Tap Play to carry on. To stop this, see "Playback log" in Settings.'))
+      }
+    } else log('app opened', `(${at}, paused)`)
   }
 
   // Put `s` into the player: from memory if it was downloaded in advance, otherwise stream it.
@@ -217,6 +231,7 @@ export function PlayerProvider({ children }) {
     // Lock screen first: the new song's details and "still playing" are in place before the old song is swapped out.
     setSessionInfo(s)
     setSessionState('playing')
+    if (!audio.paused) pauseBy.current = 'switch'
     const hit = blobs.current.get(s.id)
     if (hit?.ctl) dropBlob(s.id) // still downloading: stream it instead of waiting
     audio.preload = 'auto'
@@ -263,7 +278,7 @@ export function PlayerProvider({ children }) {
   const toggle = () => {
     const cur = live.current.queue[live.current.index]
     if (!cur || !cur.src) return play(cur || songs[0])
-    if (!audio.paused) return audio.pause()
+    if (!audio.paused) { pauseBy.current = 'you'; return audio.pause() }
     const broken = !audio.getAttribute('src') || audio.error || audio.networkState === 3
     if (broken) { resumeAt.current = audio.ended ? 0 : audio.currentTime || resumeAt.current || 0; activate(cur) }
     audio.play().catch((e) => {
@@ -483,16 +498,22 @@ export function PlayerProvider({ children }) {
         }
         syncPosition(audio)
       },
-      play: () => { pendingPlay.current = false; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
+      play: () => { pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
       pause: () => {
         // A song reaching its end also fires "pause". The next song starts straight away, so the lock screen
         // keeps saying "playing"; otherwise the phone may remove the media notification in between.
         if (audio.ended) return
+        const by = pauseBy.current
+        pauseBy.current = ''
+        if (by !== 'switch') {
+          log(by ? `paused by ${by}` : 'PAUSED BY THE PHONE', by ? `at ${fmtTime(audio.currentTime)}` :
+            `at ${fmtTime(audio.currentTime)} (another app took the sound, a call or notification, or headphones / Bluetooth disconnected)`)
+        }
         setPlaying(false); setSessionState('paused'); syncPosition(audio); saveNow()
       },
       seeked: () => syncPosition(audio),
       ended: () => { log('song finished'); next(true) },
-      waiting: () => setBuffering(true),
+      waiting: () => { setBuffering(true); if (!audio.seeking) log('waiting for the song to load', `at ${fmtTime(audio.currentTime)}`) },
       playing: () => setBuffering(false),
       canplay: () => setBuffering(false),
       error: () => {
@@ -522,11 +543,19 @@ export function PlayerProvider({ children }) {
     }
     const online = () => ensureAhead()
     document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('pagehide', saveNow)
+    const onPageHide = () => { closing.current = true; log('app closed'); saveNow() }
+    const onPageShow = (e) => { if (e.persisted) closing.current = false }
+    const onFreeze = () => log('the phone froze the app')
+    const onResume = () => log('the phone woke the app up')
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pageshow', onPageShow)
+    document.addEventListener('freeze', onFreeze)
+    document.addEventListener('resume', onResume)
     window.addEventListener('online', online)
     return () => {
       Object.entries(on).forEach(([e, f]) => audio.removeEventListener(e, f))
-      document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('pagehide', saveNow); window.removeEventListener('online', online)
+      document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('pagehide', onPageHide); window.removeEventListener('pageshow', onPageShow)
+      document.removeEventListener('freeze', onFreeze); document.removeEventListener('resume', onResume); window.removeEventListener('online', online)
     }
   }, [])
   useEffect(() => { audio.volume = volume }, [volume])
@@ -541,8 +570,24 @@ export function PlayerProvider({ children }) {
       frozen = el.currentTime === lastTime && el.readyState < 3 ? frozen + 1 : 0
       lastTime = el.currentTime
       if (frozen === 2) {
-        const t = el.currentTime
-        try { el.load(); el.currentTime = t; el.play().catch(() => {}) } catch {}
+        // Gentle first: ask for the same spot again. Unlike a reload, this never stops the music.
+        log('song stuck (weak signal?), asking again', `at ${fmtTime(el.currentTime)}`)
+        try { el.currentTime = el.currentTime } catch {}
+      } else if (frozen === 3) {
+        // Still stuck: reconnect from the same spot. A reload pauses the player for a moment, so it is restarted.
+        log('song still stuck, reconnecting', `at ${fmtTime(el.currentTime)}`)
+        const s = live.current.queue[live.current.index]
+        resumeAt.current = el.currentTime
+        pauseBy.current = 'switch'
+        try {
+          if (s) { dropBlob(s.id); el.src = urlOf(s) } else el.load()
+          el.play().catch((e) => {
+            log('the phone refused to play', `${e?.name || 'error'} after reconnecting`)
+            pendingPlay.current = true
+            setSessionState('paused')
+            setNotice('The connection dropped and the song stopped. Tap Play to continue.')
+          })
+        } catch {}
       } else if (frozen === 5) {
         setNotice('The connection is weak, so the song keeps pausing. It will carry on when the signal improves.')
       }
@@ -560,8 +605,8 @@ export function PlayerProvider({ children }) {
     const a = () => actions.current
     const h = {
       play: () => { log('lock screen: play'); if (audio.paused) a().toggle() },
-      pause: () => { log('lock screen: pause'); audio.pause() },
-      stop: () => { audio.pause(); audio.currentTime = 0 },
+      pause: () => { pauseBy.current = 'lock screen'; audio.pause() },
+      stop: () => { pauseBy.current = 'lock screen'; audio.pause(); audio.currentTime = 0 },
       previoustrack: () => { log('lock screen: previous'); a().prev() },
       nexttrack: () => { log('lock screen: next'); a().next(false) },
       seekto: (d) => a().seek(d.seekTime),
