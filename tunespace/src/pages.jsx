@@ -4,7 +4,7 @@ import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd }
 import { groupBy } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth } from './api'
-import { readLog, clearLog } from './player'
+import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume } from './player'
 import AddSongs from './components/AddSongs'
 import Cover from './components/Cover'
 import SongList from './components/SongList'
@@ -271,8 +271,8 @@ export function Recent({ ctx }) {
   )
 }
 
-const gb = (b) => (b / 1073741824).toFixed(2)
 const mb = (b) => (b / 1048576).toFixed(1)
+const bytes = (b = 0) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(2)} GB` : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.round(b / 1024)} KB`)
 
 export function SettingsPage({ ctx }) {
   const [info, setInfo] = useState(null)
@@ -291,8 +291,14 @@ export function SettingsPage({ ctx }) {
     } catch (e) { setMoveMsg(e.message) }
     setMoving(false)
   }
+  const [measuring, setMeasuring] = useState(false)
   useEffect(() => { api.get('/storage').then(setInfo).catch(() => setInfo(false)) }, [ctx.songs.length])
+  const measure = async () => { setMeasuring(true); try { setInfo(await api.get('/storage?fresh=true')) } catch {} setMeasuring(false) }
   const pct = info?.cloud_enabled ? Math.min(100, (info.cloud_bytes / info.cloud_quota_bytes) * 100) : 0
+  const parts = info?.cloud_breakdown
+  const row = (name, b, note) => (
+    <li className="flex justify-between gap-3"><span>{name}{note && <span className="block text-xs">{note}</span>}</span><span className="tabular-nums text-ink">{bytes(b)}</span></li>
+  )
   return (
     <>
       <Title>Settings</Title>
@@ -301,8 +307,25 @@ export function SettingsPage({ ctx }) {
         {info === false && <p className="mt-2 text-sm text-mute">The server is not reachable, so usage cannot be shown.</p>}
         {info && info.cloud_enabled && (
           <div className="mt-3">
-            <p className="text-sm text-mute">Cloud (Backblaze B2): {gb(info.cloud_bytes)} GB of {gb(info.cloud_quota_bytes)} GB used</p>
-            <div className="mt-2 h-2 rounded-full bg-line"><div className={`h-2 rounded-full ${pct >= 80 ? 'bg-red-400' : 'bg-accent'}`} style={{ width: `${pct}%` }} /></div>
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="text-sm text-mute">Cloud (Backblaze B2)</p>
+              <p className="text-sm"><b className="tabular-nums">{bytes(info.cloud_bytes)}</b> <span className="text-mute">of {bytes(info.cloud_quota_bytes)} · {pct < 1 && pct > 0 ? '<1' : Math.round(pct)}%</span></p>
+            </div>
+            <div className="mt-2 h-2 rounded-full bg-line"><div className={`h-2 rounded-full ${pct >= 80 ? 'bg-red-400' : 'bg-accent'}`} style={{ width: `${pct > 0 ? Math.max(pct, 1.5) : 0}%` }} /></div>
+            {parts && (
+              <ul className="mt-3 space-y-1 text-sm text-mute">
+                {row(`Songs (${info.songs - info.local_songs})`, parts.songs)}
+                {row('Pictures', parts.covers)}
+                {row('Library backups', parts.backups)}
+                {parts.old_versions > 0 && row('Older hidden copies', parts.old_versions, 'Replaced files Backblaze still keeps. They count towards the limit.')}
+                {parts.other > 0 && row('Other files', parts.other, 'Not made by TuneSpace.')}
+              </ul>
+            )}
+            <p className="mt-2 text-xs text-mute">
+              {info.cloud_measured ? 'Measured from your Backblaze bucket.' : 'Estimated from your song sizes (Backblaze could not be measured just now).'}{' '}
+              The free plan has 10 GB; TuneSpace keeps some spare and stops using the cloud at {bytes(info.cloud_quota_bytes)}.{' '}
+              <button onClick={measure} disabled={measuring} className="font-semibold text-accent disabled:opacity-60">{measuring ? 'Measuring…' : 'Measure now'}</button>
+            </p>
             {pct >= 100 && <p className="mt-2 text-sm text-red-300">Cloud storage is full. New songs are saved on the server computer only. Delete songs to free space.</p>}
             {pct >= 80 && pct < 100 && <p className="mt-2 text-sm text-red-300">Cloud storage is almost full ({Math.round(pct)}%). Consider converting large FLAC files to MP3.</p>}
           </div>
@@ -318,6 +341,8 @@ export function SettingsPage({ ctx }) {
         )}
         {moveMsg && <p role="status" className="mt-3 text-sm text-mute">{moveMsg}</p>}
       </section>
+      <CrossfadeSetting />
+      <DuplicatesSetting ctx={ctx} />
       <FastSwitchSetting ctx={ctx} />
       <PlaybackLog />
       <IntroSetting />
@@ -400,6 +425,57 @@ function IntroSetting() {
         </span>
         <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} className="h-5 w-5 accent-[var(--color-accent)]" />
       </label>
+    </section>
+  )
+}
+
+function CrossfadeSetting() {
+  const [secs, setSecs] = useState(() => { try { return Number(localStorage.getItem(CROSSFADE_KEY)) || 0 } catch { return 0 } })
+  const change = (v) => { setSecs(v); try { localStorage.setItem(CROSSFADE_KEY, String(v)) } catch {} }
+  const works = canFadeVolume()
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <p className="font-bold">Crossfade</p>
+      <label className="mt-2 flex items-center justify-between gap-4 text-sm">
+        <span className="text-mute">Blend the end of each song into the next one</span>
+        <select value={secs} onChange={(e) => change(Number(e.target.value))} disabled={!works} className="rounded-lg bg-raised px-3 py-2 disabled:opacity-50">
+          <option value={0}>Off</option>
+          {[2, 4, 6, 8, 10, 12].map((n) => <option key={n} value={n}>{n} seconds</option>)}
+        </select>
+      </label>
+      {!works && <p className="mt-2 text-sm text-mute">Not available on iPhone and iPad: Apple does not let web apps change the volume, which a crossfade needs.</p>}
+      {works && secs > 0 && <p className="mt-2 text-sm text-mute">Songs blend when one follows another by itself. Pressing Next, repeating one song, or a sleep timer about to stop the music skips the blend.</p>}
+    </section>
+  )
+}
+
+function DuplicatesSetting({ ctx }) {
+  const [groups, setGroups] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const check = async () => { setBusy(true); try { setGroups(await api.get('/songs/duplicates')) } catch { setGroups(false) } setBusy(false) }
+  const remove = async (s) => {
+    if (!window.confirm(`Delete this copy of “${s.title}” permanently? The other copy stays.`)) return
+    await ctx.deleteSong(s.id)
+    check()
+  }
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <p className="font-bold">Duplicate songs</p>
+      <p className="mt-1 text-sm text-mute">New uploads that are already in your library are skipped automatically. Songs added before that can be checked here.</p>
+      <button onClick={check} disabled={busy} className="mt-3 rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-60">{busy ? 'Checking…' : 'Find duplicates'}</button>
+      {groups === false && <p className="mt-3 text-sm text-mute">The server could not be reached.</p>}
+      {groups && !groups.length && <p className="mt-3 text-sm text-mute">No duplicates. Every song is stored once.</p>}
+      {groups && groups.map((g, n) => (
+        <div key={n} className="mt-3 rounded-lg bg-raised p-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-mute">The same file, {g.length} times</p>
+          {g.map((s) => (
+            <div key={s.id} className="mt-2 flex items-center justify-between gap-3 text-sm">
+              <span className="min-w-0"><span className="block truncate font-semibold">{s.title}</span><span className="block truncate text-mute">{s.artist} · {s.album}</span></span>
+              <button onClick={() => remove(s)} className="shrink-0 rounded-full border border-line px-3 py-1 text-xs font-semibold">Delete this copy</button>
+            </div>
+          ))}
+        </div>
+      ))}
     </section>
   )
 }

@@ -1,5 +1,6 @@
 import { ChevronDown, ListMusic, Heart, Shuffle, Repeat, Repeat1, SkipBack, SkipForward, Play, Pause } from 'lucide-react'
 import Cover from './Cover'
+import SleepTimer from './SleepTimer'
 import { fmt } from '../data'
 
 // Full screen player for phones (tap the small player to open it): big picture, seek bar, shuffle, repeat, favourite.
@@ -14,7 +15,10 @@ export default function NowPlaying({ ctx }) {
       <div className="flex items-center justify-between">
         <button onClick={() => ctx.setNowOpen(false)} aria-label="Close the full screen player" className="-ml-2 p-2"><ChevronDown size={28} /></button>
         <p className="text-sm font-semibold text-mute">Now playing</p>
-        <button onClick={() => { ctx.setNowOpen(false); ctx.setQueueOpen(true) }} aria-label="Show the queue" className="-mr-2 p-2"><ListMusic size={24} /></button>
+        <div className="-mr-2 flex items-center">
+          <SleepTimer ctx={ctx} size={22} />
+          <button onClick={() => { ctx.setNowOpen(false); ctx.setQueueOpen(true) }} aria-label="Show the queue" className="p-2"><ListMusic size={24} /></button>
+        </div>
       </div>
 
       <div className="flex min-h-0 flex-1 items-center justify-center py-4">

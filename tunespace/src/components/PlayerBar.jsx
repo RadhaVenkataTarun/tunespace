@@ -1,6 +1,7 @@
 import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1, Volume2, Heart, ListMusic } from 'lucide-react'
 import Cover from './Cover'
 import Tip from './Tip'
+import SleepTimer from './SleepTimer'
 import { fmt } from '../data'
 
 export default function PlayerBar({ ctx }) {
@@ -57,6 +58,7 @@ export default function PlayerBar({ ctx }) {
         </div>
 
         <div className="flex w-1/4 items-center justify-end gap-2 text-mute">
+          <SleepTimer ctx={ctx} up />
           <Tip label={`${queueOpen ? 'Hide' : 'Show'} queue (${queue.length} song${queue.length === 1 ? '' : 's'})`}>
             <button onClick={() => ctx.setQueueOpen(!queueOpen)} aria-label="Queue" aria-pressed={queueOpen} className={queueOpen ? on : btn}><ListMusic size={20} /></button>
           </Tip>

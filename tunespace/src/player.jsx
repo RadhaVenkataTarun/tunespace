@@ -21,6 +21,25 @@ const readDuration = (url) =>
     a.src = url
   })
 
+// Crossfade length in seconds (0 = off), set in Settings.
+export const CROSSFADE_KEY = 'tunespace_crossfade'
+const fadeSecs = () => { try { const n = Number(localStorage.getItem(CROSSFADE_KEY)); return n > 0 && n <= 12 ? n : 0 } catch { return 0 } }
+// iPhones and iPads ignore volume changes from web pages, so a crossfade cannot fade there.
+let volumeOk = null
+export const canFadeVolume = () => {
+  if (volumeOk === null) { try { const a = document.createElement('audio'); a.volume = 0.5; volumeOk = Math.abs(a.volume - 0.5) < 0.01 } catch { volumeOk = false } }
+  return volumeOk
+}
+
+// Fingerprint of a file, to ask the server "is this already in my library?" before uploading it.
+const sha256Hex = async (file) => {
+  try {
+    if (!crypto?.subtle) return null
+    const d = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+    return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  } catch { return null }
+}
+
 const idle = { id: 0, title: 'Nothing playing', artist: 'Add songs to begin', album: '', genre: '', dur: 0, hue: 260 }
 const fromApi = (s) => ({
   id: s.id, title: s.title, artist: s.artist, album: s.album, genre: s.genre, dur: s.duration,
@@ -76,6 +95,21 @@ export function PlayerProvider({ children }) {
     document.body.appendChild(el)
     return el
   })
+  // Crossfade helper: plays the last seconds of the OLD song while the main player already plays the new one.
+  // The main player stays the only one the lock screen knows about.
+  const [tail] = useState(() => {
+    const el = new Audio()
+    el.preload = 'auto'
+    el.setAttribute('playsinline', '')
+    el.style.display = 'none'
+    document.body.appendChild(el)
+    return el
+  })
+  const fade = useRef(null) // { id, D, starting, handoff, t0, timer, giveUp } while a crossfade runs
+  // Sleep timer: { mode: 'time', until } or { mode: 'song' }. Only when you set it; cleared once it has stopped the music.
+  const [sleep, setSleepState] = useState(null)
+  const sleepRef = useRef(null)
+  const [, setTick] = useState(0) // re-draws the sleep countdown
   const [songs, setSongs] = useState(preview)
   const [queue, setQueue] = useState([])
   const [index, setIndex] = useState(0)
@@ -148,7 +182,7 @@ export function PlayerProvider({ children }) {
   }
   const trimBlobs = () => { // keep the current and upcoming songs only (less memory, so the phone is less likely to stop the app)
     const { queue: q, index: i } = live.current
-    const keep = new Set([q[i]?.id, ...upcoming(aheadCount()).map((s) => s.id)])
+    const keep = new Set([q[i]?.id, fade.current?.id, ...upcoming(aheadCount()).map((s) => s.id)])
     for (const id of [...blobs.current.keys()]) if (!keep.has(id)) dropBlob(id)
   }
   const fetchBlob = async (s) => {
@@ -243,6 +277,7 @@ export function PlayerProvider({ children }) {
 
   // Put `s` into the player: from memory if it was downloaded in advance, otherwise stream it.
   const activate = (s) => {
+    if (fade.current && !fade.current.handoff) endFade() // you chose another song: stop the old one fading out
     // Lock screen first: the new song's details and "still playing" are in place before the old song is swapped out.
     setSessionInfo(s)
     setSessionState('playing')
@@ -277,6 +312,7 @@ export function PlayerProvider({ children }) {
       if (live.current.queue[live.current.index]?.id !== s.id) return // another song was chosen meanwhile
       const retry = () => {
         pendingPlay.current = true // play it as soon as the app is opened or Play is pressed
+        setPlaying(false)
         setSessionState('paused')
         setNotice(e?.name === 'NotAllowedError' ? 'Your phone paused the music. Tap Play to continue.' : 'Could not start the next song. Tap Play to continue.')
       }
@@ -327,8 +363,17 @@ export function PlayerProvider({ children }) {
     if (!q.length) return
     if (i + 1 < q.length || r === 'all' || !auto) {
       if (q[i]?.queued && q.length > 1) { q = q.filter((_, k) => k !== i); i -= 1 } // you queued it, it has played: done
-      if (i + 1 < q.length) return start(q, i + 1, auto)
-      return start(q, 0, auto) // Next button (or repeat all) wraps to the first song
+      const ni = i + 1 < q.length ? i + 1 : 0 // Next button (or repeat all) wraps to the first song
+      if (auto && sleepRef.current?.mode === 'song') { // sleep timer: stop here, with the next song ready
+        clearSleep()
+        log('sleep timer: stopped after the song')
+        live.current = { ...live.current, queue: q, index: ni }
+        setQueue(q); setIndex(ni)
+        activate(q[ni])
+        setPlaying(false); setSessionState('paused'); saveNow()
+        return say('Sleep timer: music stopped')
+      }
+      return start(q, ni, auto)
     }
     audio.pause() // a song finishing on its own stops at the end of the queue
     audio.currentTime = 0
@@ -414,6 +459,107 @@ export function PlayerProvider({ children }) {
     const { queue: q, index: i } = live.current
     setQ([...q.slice(0, i + 1), ...q.slice(queuedEnd(q, i))], i)
   }
+
+  // ---------- Crossfade ----------
+  const endFade = () => {
+    const f = fade.current
+    if (!f) return
+    fade.current = null
+    clearInterval(f.timer); clearTimeout(f.giveUp)
+    tail.pause(); tail.removeAttribute('src')
+    try { tail.load() } catch {}
+    audio.volume = volumeRef.current * sleepVolume()
+    trimBlobs()
+  }
+  const stepFade = () => {
+    const f = fade.current
+    if (!f || f.starting) return
+    const p = Math.min(1, (Date.now() - f.t0) / (f.D * 1000))
+    const v = volumeRef.current * sleepVolume()
+    audio.volume = v * Math.sin((p * Math.PI) / 2) // equal-power curve: the sum sounds equally loud
+    tail.volume = v * Math.cos((p * Math.PI) / 2)
+    if (p >= 1 || tail.ended) endFade()
+  }
+  const maybeCrossfade = () => {
+    const D = fadeSecs()
+    if (!D || fade.current || audio.paused || audio.loop || !canFadeVolume()) return
+    const len = audio.duration
+    if (!len || !isFinite(len) || len < D * 3) return // very short songs just play through
+    const left = len - audio.currentTime
+    if (left > D || left < 1) return
+    const { queue: q, index: i, repeat: r } = live.current
+    if (q.length < 2 || !(i + 1 < q.length || r === 'all')) return // nothing comes next
+    if (sleepRef.current?.mode === 'song') return // the sleep timer stops after this song
+    if (sleepRef.current?.mode === 'time' && sleepRef.current.until - Date.now() < D * 1000) return
+    const src = audio.getAttribute('src')
+    if (!src) return
+    const f = { id: q[i].id, D, starting: true }
+    fade.current = f
+    log('crossfade', `${D} s into the next song`)
+    tail.src = src
+    tail.volume = audio.volume
+    tail.addEventListener('loadedmetadata', () => {
+      if (fade.current !== f) return
+      try { tail.currentTime = audio.currentTime } catch {}
+      tail.play().then(() => {
+        if (fade.current !== f) { tail.pause(); return }
+        if (Math.abs(tail.currentTime - audio.currentTime) > 0.3) { try { tail.currentTime = audio.currentTime } catch {} }
+        clearTimeout(f.giveUp)
+        // The old song carries on in the helper; the main player moves to the next song (queue rules,
+        // lock-screen details, loading ahead all work exactly as for a normal song change).
+        f.starting = false; f.handoff = true
+        next(true)
+        f.handoff = false
+        if (fade.current !== f) return
+        audio.volume = 0
+        f.t0 = Date.now()
+        f.timer = setInterval(stepFade, 50)
+      }).catch((e) => { log('crossfade skipped', e?.name || 'error'); if (fade.current === f) endFade() })
+    }, { once: true })
+    f.giveUp = setTimeout(() => { if (fade.current === f && f.starting) { log('crossfade skipped', 'the old song took too long to load'); endFade() } }, 2500)
+  }
+
+  // ---------- Sleep timer ----------
+  const clearSleep = () => { sleepRef.current = null; setSleepState(null) }
+  const sleepVolume = () => { // the last 15 seconds before the timer stops the music get quieter
+    const sl = sleepRef.current
+    if (sl?.mode !== 'time') return 1
+    const left = (sl.until - Date.now()) / 1000
+    return left >= 15 ? 1 : Math.max(0, left / 15)
+  }
+  const stopForSleep = () => {
+    clearSleep()
+    endFade()
+    if (!audio.paused) { pauseBy.current = 'sleep timer'; audio.pause() }
+    pendingPlay.current = false
+    audio.volume = volumeRef.current
+    log('sleep timer: music stopped')
+    say('Sleep timer: music stopped')
+  }
+  const checkSleep = () => {
+    const sl = sleepRef.current
+    if (!sl) return
+    if (sl.mode === 'song') { // "after this song" while repeating one song: stop at its end
+      if (audio.loop && audio.duration - audio.currentTime < 0.6) stopForSleep()
+      return
+    }
+    if (Date.now() >= sl.until) return stopForSleep()
+    if (!fade.current && !audio.paused) audio.volume = volumeRef.current * sleepVolume()
+  }
+  // minutes, 'song' (after this song) or null (off)
+  const setSleep = (v) => {
+    const sl = v == null ? null : v === 'song' ? { mode: 'song' } : { mode: 'time', until: Date.now() + v * 60000 }
+    sleepRef.current = sl; setSleepState(sl)
+    if (!fade.current) audio.volume = volumeRef.current
+    log(sl ? `sleep timer set: ${v === 'song' ? 'after this song' : `${v} min`}` : 'sleep timer off')
+    say(!sl ? 'Sleep timer off' : v === 'song' ? 'Music will stop after this song' : `Music will stop in ${v} minutes`)
+  }
+  useEffect(() => { // also checked every second, in case the song is paused or loading
+    if (!sleep) return
+    const id = setInterval(() => { checkSleep(); setTick((t) => t + 1) }, 1000)
+    return () => clearInterval(id)
+  }, [sleep])
+  const sleepLeft = sleep?.mode === 'time' ? Math.max(0, Math.ceil((sleep.until - Date.now()) / 1000)) : null
   const toggleFav = (id) => {
     if (!id) return
     const has = favs.has(id)
@@ -431,11 +577,17 @@ export function PlayerProvider({ children }) {
     if (!online) return setNotice('The server is not reachable, so songs cannot be saved. Start the backend and refresh the page.')
     const added = []
     const failed = []
+    const skipped = []
     setUploading({ done: 0, total: files.length })
     for (const [n, f] of files.entries()) {
       try {
         if (!/\.(mp3|wav|flac|m4a|ogg|opus|aac)$/i.test(f.name)) throw new Error('not a supported audio type')
         if (f.size > MAX_MB * 1024 * 1024) throw new Error(`larger than ${MAX_MB} MB`)
+        const digest = await sha256Hex(f)
+        if (digest) { // already in the library? then do not upload it again
+          const r = await api.get(`/songs/duplicate-check?sha256=${digest}&size=${f.size}`).catch(() => null)
+          if (r?.duplicate) { skipped.push(`${f.name} (as “${r.duplicate.title}”)`); continue }
+        }
         const local = URL.createObjectURL(f)
         const dur = await readDuration(local)
         URL.revokeObjectURL(local)
@@ -448,13 +600,16 @@ export function PlayerProvider({ children }) {
         fd.append('duration', String(dur))
         added.push(fromApi(await api.upload('/songs/upload', fd)))
       } catch (e) {
-        failed.push(`${f.name} (${e.message})`)
+        if (e.status === 409) skipped.push(`${f.name} (${e.message.replace(/^Already in your library /, '')})`)
+        else failed.push(`${f.name} (${e.message})`)
+      } finally {
+        setUploading({ done: n + 1, total: files.length })
       }
-      setUploading({ done: n + 1, total: files.length })
     }
     setUploading(null)
     if (added.length) setSongs((prev) => [...prev.filter((s) => s.remote), ...added])
     let msg = failed.length ? `Could not upload: ${failed.join('; ')}` : ''
+    if (skipped.length) msg += ` Skipped ${skipped.length} song${skipped.length === 1 ? '' : 's'} already in your library: ${skipped.join('; ')}.`
     const localOnly = added.filter((s) => s.storage === 'local').length
     if (localOnly) {
       const st = await api.get('/storage').catch(() => null)
@@ -560,6 +715,7 @@ export function PlayerProvider({ children }) {
     const on = {
       timeupdate: () => {
         setTime(audio.currentTime)
+        stepFade(); maybeCrossfade(); checkSleep()
         ensureAhead()
         if (Date.now() - lastSave.current > 3000) { lastSave.current = Date.now(); saveNow() }
       },
@@ -578,10 +734,10 @@ export function PlayerProvider({ children }) {
         if (audio.ended) return
         const by = pauseBy.current
         pauseBy.current = ''
-        if (by !== 'switch') {
-          log(by ? `paused by ${by}` : 'PAUSED BY THE PHONE', by ? `at ${fmtTime(audio.currentTime)}` :
-            `at ${fmtTime(audio.currentTime)} (another app took the sound, a call or notification, or headphones / Bluetooth disconnected)`)
-        }
+        if (by === 'switch') return // only the song changed; "play" follows straight away
+        endFade()
+        log(by ? `paused by ${by}` : 'PAUSED BY THE PHONE', by ? `at ${fmtTime(audio.currentTime)}` :
+          `at ${fmtTime(audio.currentTime)} (another app took the sound, a call or notification, or headphones / Bluetooth disconnected)`)
         setPlaying(false); setSessionState('paused'); syncPosition(audio); saveNow()
       },
       seeked: () => syncPosition(audio),
@@ -657,6 +813,7 @@ export function PlayerProvider({ children }) {
           el.play().catch((e) => {
             log('the phone refused to play', `${e?.name || 'error'} after reconnecting`)
             pendingPlay.current = true
+            setPlaying(false)
             setSessionState('paused')
             setNotice('The connection dropped and the song stopped. Tap Play to continue.')
           })
@@ -694,7 +851,7 @@ export function PlayerProvider({ children }) {
   const value = {
     songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
-    playNext, addToQueue, moveQueued, clearQueued, toast,
+    playNext, addToQueue, moveQueued, clearQueued, toast, sleep, sleepLeft, setSleep,
     toggleFav, addFiles, setNotice, setQueueOpen,
   }
   return <PlayerCtx.Provider value={value}>{children}</PlayerCtx.Provider>
