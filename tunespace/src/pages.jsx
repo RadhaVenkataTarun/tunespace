@@ -4,7 +4,7 @@ import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd }
 import { groupBy } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth } from './api'
-import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume } from './player'
+import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY } from './player'
 import AddSongs from './components/AddSongs'
 import Cover from './components/Cover'
 import SongList from './components/SongList'
@@ -482,10 +482,25 @@ function DuplicatesSetting({ ctx }) {
 
 function FastSwitchSetting({ ctx }) {
   const s = ctx.fastSwitch
+  const [mode, setMode] = useState(() => { try { return localStorage.getItem(PLAYMODE_KEY) || 'memory' } catch { return 'memory' } })
+  const changeMode = (v) => { setMode(v); try { localStorage.setItem(PLAYMODE_KEY, v) } catch {} }
   return (
     <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
-      <p className="font-bold">Fast song switching</p>
+      <p className="font-bold">Playing with the screen off</p>
       <label className="mt-2 flex items-center justify-between gap-4 text-sm">
+        <span className="text-mute">How songs are played</span>
+        <select value={mode} onChange={(e) => changeMode(e.target.value)} className="rounded-lg bg-raised px-3 py-2">
+          <option value="memory">Load ahead (instant start)</option>
+          <option value="stream">Stream each song (most compatible)</option>
+        </select>
+      </label>
+      <p className="mt-2 text-sm text-mute">
+        {mode === 'stream'
+          ? 'Every song streams from the internet. Each new song may take a moment to start, but phones that hide the lock-screen player after the first song usually keep it this way.'
+          : 'The next songs are downloaded ahead, so each one starts at once. If the lock-screen player disappears after the first song and the music then stops, choose “Stream each song”.'}
+      </p>
+      {mode === 'stream' ? null : <>
+      <label className="mt-4 flex items-center justify-between gap-4 text-sm">
         <span className="text-mute">Songs to load ahead (more is safer with the screen off, but uses more data)</span>
         <select defaultValue={(() => { try { return localStorage.getItem('tunespace_ahead') || '2' } catch { return '2' } })()} onChange={(e) => { try { localStorage.setItem('tunespace_ahead', e.target.value) } catch {} }} className="rounded-lg bg-raised px-3 py-2">
           {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
@@ -504,6 +519,7 @@ function FastSwitchSetting({ ctx }) {
           <p className="mt-2">Your songs stay private: they still need the signed link that only your login creates.</p>
         </div>
       )}
+      </>}
     </section>
   )
 }

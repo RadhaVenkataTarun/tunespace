@@ -21,6 +21,11 @@ const readDuration = (url) =>
     a.src = url
   })
 
+// How songs play: 'memory' = downloaded ahead and played from memory (instant start),
+// 'stream' = every song streams from the internet (some phones only keep the lock-screen player this way).
+export const PLAYMODE_KEY = 'tunespace_playmode'
+const streamOnly = () => { try { return localStorage.getItem(PLAYMODE_KEY) === 'stream' } catch { return false } }
+
 // Crossfade length in seconds (0 = off), set in Settings.
 export const CROSSFADE_KEY = 'tunespace_crossfade'
 const fadeSecs = () => { try { const n = Number(localStorage.getItem(CROSSFADE_KEY)); return n > 0 && n <= 12 ? n : 0 } catch { return 0 } }
@@ -82,6 +87,18 @@ const setSessionInfo = (s) => {
       artwork: s.cover ? [{ src: mediaUrl(s.cover), sizes: '512x512' }] : [{ src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' }],
     })
   } catch {}
+}
+const logDevice = () => {
+  const installed = window.matchMedia?.('(display-mode: standalone)').matches ? 'installed app' : 'browser tab'
+  const ua = navigator.userAgent.replace(/^Mozilla\/5\.0 /, '').slice(0, 160)
+  log('device', `${installed}; play mode: ${streamOnly() ? 'stream' : 'memory'}; crossfade: ${fadeSecs() || 'off'}; ${ua}`)
+}
+// One line describing the player, for the log.
+const playerState = (a) => {
+  const src = a.getAttribute('src') || ''
+  const kind = src.startsWith('blob:') ? 'memory' : src ? 'streaming' : 'none'
+  const len = a.duration && isFinite(a.duration) ? fmtTime(a.duration) : String(a.duration)
+  return `${kind}, length ${len}, ready ${a.readyState}, network ${a.networkState}${a.error ? `, error ${a.error.code}` : ''}`
 }
 const setSessionState = (state) => { try { if (navigator.mediaSession) navigator.mediaSession.playbackState = state } catch {} }
 
@@ -212,6 +229,7 @@ export function PlayerProvider({ children }) {
   }
   // Starts downloading the next song that is not in memory yet (one at a time).
   const ensureAhead = (force = false) => {
+    if (streamOnly()) return // streaming mode: nothing is downloaded ahead
     const conn = navigator.connection
     if (corsBlocked.current || conn?.saveData || ['slow-2g', '2g'].includes(conn?.effectiveType)) return
     if ([...blobs.current.values()].some((b) => b.ctl)) return
@@ -273,6 +291,7 @@ export function PlayerProvider({ children }) {
           .catch(() => setNotice('Your phone closed TuneSpace in the background, so the music stopped. Tap Play to carry on. To stop this, see "Playback log" in Settings.'))
       }
     } else log('app opened', `(${at}, paused)`)
+    logDevice()
   }
 
   // Put `s` into the player: from memory if it was downloaded in advance, otherwise stream it.
@@ -285,7 +304,7 @@ export function PlayerProvider({ children }) {
     const hit = blobs.current.get(s.id)
     if (hit?.ctl) dropBlob(s.id) // still downloading: stream it instead of waiting
     audio.preload = 'auto'
-    audio.src = blobs.current.get(s.id)?.url ?? urlOf(s)
+    audio.src = (!streamOnly() && blobs.current.get(s.id)?.url) || urlOf(s)
     audio.loop = live.current.repeat === 'one'; audio.volume = volumeRef.current
     setDuration(0); setTime(0)
     trimBlobs()
@@ -737,13 +756,16 @@ export function PlayerProvider({ children }) {
         if (by === 'switch') return // only the song changed; "play" follows straight away
         endFade()
         log(by ? `paused by ${by}` : 'PAUSED BY THE PHONE', by ? `at ${fmtTime(audio.currentTime)}` :
-          `at ${fmtTime(audio.currentTime)} (another app took the sound, a call or notification, or headphones / Bluetooth disconnected)`)
+          `at ${fmtTime(audio.currentTime)} [${playerState(audio)}] (if not at the start of a song: another app, a call or notification, or headphones / Bluetooth)`)
         setPlaying(false); setSessionState('paused'); syncPosition(audio); saveNow()
       },
       seeked: () => syncPosition(audio),
       ended: () => { log('song finished'); next(true) },
       waiting: () => { setBuffering(true); if (!audio.seeking) log('waiting for the song to load', `at ${fmtTime(audio.currentTime)}`) },
-      playing: () => setBuffering(false),
+      playing: () => {
+        setBuffering(false)
+        if (audio.currentTime < 1) log('playing', `[${playerState(audio)}] lock screen: ${navigator.mediaSession?.playbackState ?? 'n/a'}`)
+      },
       canplay: () => setBuffering(false),
       error: () => {
         const src = audio.getAttribute('src') || ''
