@@ -172,6 +172,7 @@ export function PlayerProvider({ children }) {
   const closing = useRef(false)        // the app is being closed normally (not stopped by the phone)
   const lastSave = useRef(0)
   const loadFails = useRef({ id: null, tries: 0 }) // failed attempts to load the current song
+  const autoStart = useRef({ id: null, at: 0, retried: false }) // a song that started by itself with the screen off
   const skipStreak = useRef(0)         // songs skipped in a row because they would not load
   const qkeySeq = useRef(0)            // numbers songs you queue, so the same song can be queued twice
   const [toast, setToast] = useState('')
@@ -326,7 +327,8 @@ export function PlayerProvider({ children }) {
     setNotice('')
     activate(s)
     const fromMemory = (audio.getAttribute('src') || '').startsWith('blob:')
-    log(auto ? 'next song started by itself' : 'song started', `#${i + 1} "${s.title}" (${fromMemory ? 'from memory' : 'streaming'})`)
+    log(auto ? 'next song started by itself' : 'song started', `#${i + 1} "${s.title}" (${fromMemory ? 'from memory' : 'streaming'}, ${s.cover ? 'has a picture' : 'no picture'})`)
+    autoStart.current = { id: s.id, at: auto && document.visibilityState === 'hidden' ? Date.now() : 0, retried: false }
     pendingPlay.current = false
     audio.play().catch((e) => {
       log('the phone refused to play', `${e?.name || 'error'} (${fromMemory ? 'from memory' : 'streaming'})`)
@@ -802,6 +804,21 @@ export function PlayerProvider({ children }) {
         if (by === 'switch') return // only the song changed; "play" follows straight away
         if (audio.error) return // a load error: being retried (see retryLoad)
         endFade()
+        const cur = live.current.queue[live.current.index]
+        const a = autoStart.current
+        const fresh = !by && a.id === cur?.id && a.at && Date.now() - a.at < 15000 && document.visibilityState === 'hidden'
+        if (fresh && !a.retried) {
+          // Chrome on some phones stops a song that starts by itself while the screen is off. Try once to carry on.
+          a.retried = true
+          log('PAUSED BY THE PHONE right after the song started', `${((Date.now() - a.at) / 1000).toFixed(1)} s in [${playerState(audio)}]; trying to carry on`)
+          audio.play()
+            .then(() => log('carried on after the phone paused the new song'))
+            .catch((e) => {
+              log('the phone refused to carry on', e?.name || 'error')
+              setPlaying(false); setSessionState('paused'); saveNow()
+            })
+          return
+        }
         log(by ? `paused by ${by}` : 'PAUSED BY THE PHONE', by ? `at ${fmtTime(audio.currentTime)}` :
           `at ${fmtTime(audio.currentTime)} [${playerState(audio)}] (if not at the start of a song: another app, a call or notification, or headphones / Bluetooth)`)
         setPlaying(false); setSessionState('paused'); syncPosition(audio); saveNow()
