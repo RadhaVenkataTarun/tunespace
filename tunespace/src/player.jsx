@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import { songs as preview } from './data'
 import { api, API_ORIGIN, mediaUrl } from './api'
 
 const PlayerCtx = createContext(null)
@@ -67,7 +66,7 @@ const idle = { id: 0, title: 'Nothing playing', artist: 'Add songs to begin', al
 const fromApi = (s) => ({
   id: s.id, title: s.title, artist: s.artist, album: s.album, genre: s.genre, dur: s.duration,
   hue: hueOf(s.title + s.artist), src: s.audio_url ? API_ORIGIN + s.audio_url : null, remote: true, storage: s.storage,
-  cover: s.cover_url ? API_ORIGIN + s.cover_url : null,
+  cover: s.cover_url ? API_ORIGIN + s.cover_url : null, plays: s.plays ?? 0,
 })
 
 const SAVE_KEY = 'tunespace_player'
@@ -161,7 +160,7 @@ export function PlayerProvider({ children }) {
   const [sleep, setSleepState] = useState(null)
   const sleepRef = useRef(null)
   const [, setTick] = useState(0) // re-draws the sleep countdown
-  const [songs, setSongs] = useState(preview)
+  const [songs, setSongs] = useState([])
   const [queue, setQueue] = useState([])
   const [index, setIndex] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -180,7 +179,7 @@ export function PlayerProvider({ children }) {
   const [editing, setEditing] = useState(null)
   const [nowOpen, setNowOpen] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
-  const base = useRef(preview) // original (unshuffled) order of the active list
+  const base = useRef([]) // original (unshuffled) order of the active list
   const live = useRef({ queue: [], index: 0, repeat: 'off' })
   live.current.repeat = repeat
 
@@ -207,6 +206,7 @@ export function PlayerProvider({ children }) {
   const lastSave = useRef(0)
   const loadFails = useRef({ id: null, tries: 0 }) // failed attempts to load the current song
   const autoStart = useRef({ id: null, at: 0, retried: false }) // a song that started by itself with the screen off
+  const listen = useRef({ id: null, secs: 0, last: 0, counted: false }) // time really listened to the current song
   const skipStreak = useRef(0)         // songs skipped in a row because they would not load
   const qkeySeq = useRef(0)            // numbers songs you queue, so the same song can be queued twice
   const [toast, setToast] = useState('')
@@ -355,7 +355,7 @@ export function PlayerProvider({ children }) {
     if (!s) return
     if (!s.src) {
       audio.pause()
-      setNotice('Preview songs have no audio. Use “Add songs” to play your own files.')
+      setNotice('This song has no audio file. Upload it again with “Add songs”.')
       return
     }
     setNotice('')
@@ -363,6 +363,7 @@ export function PlayerProvider({ children }) {
     const fromMemory = (audio.getAttribute('src') || '').startsWith('blob:')
     log(auto ? 'next song started by itself' : 'song started', `#${i + 1} "${s.title}" (${fromMemory ? 'from memory' : 'streaming'}, ${s.cover ? 'has a picture' : 'no picture'})`)
     autoStart.current = { id: s.id, at: auto && document.visibilityState === 'hidden' ? Date.now() : 0, retried: false }
+    listen.current = { id: s.id, secs: 0, last: 0, counted: false }
     pendingPlay.current = false
     audio.play().catch((e) => {
       log('the phone refused to play', `${e?.name || 'error'} (${fromMemory ? 'from memory' : 'streaming'})`)
@@ -516,6 +517,24 @@ export function PlayerProvider({ children }) {
   const clearQueued = () => {
     const { queue: q, index: i } = live.current
     setQ([...q.slice(0, i + 1), ...q.slice(queuedEnd(q, i))], i)
+  }
+
+  // ---------- Play counts ("Most played") ----------
+  // A play counts once you have really listened for 30 seconds (or half of a song shorter than a minute).
+  // Only normal playback adds up: jumping forward does not count as listening.
+  const countListening = () => {
+    const l = listen.current
+    const s = live.current.queue[live.current.index]
+    if (!s || l.id !== s.id || l.counted || audio.paused) { l.last = audio.currentTime; return }
+    const step = audio.currentTime - l.last
+    l.last = audio.currentTime
+    if (step > 0 && step < 2) l.secs += step
+    const len = audio.duration && isFinite(audio.duration) ? audio.duration : s.dur || 0
+    if (l.secs >= (len && len < 60 ? len / 2 : 30)) {
+      l.counted = true
+      setSongs((list) => list.map((x) => (x.id === s.id ? { ...x, plays: (x.plays || 0) + 1 } : x)))
+      if (s.remote) api.post(`/songs/${s.id}/played`).catch(() => {})
+    }
   }
 
   // ---------- A song that will not load ----------
@@ -789,6 +808,27 @@ export function PlayerProvider({ children }) {
   const renamePlaylist = (id, name) => api.patch(`/playlists/${id}`, { name }).then(swap).catch((e) => setNotice(`Could not rename: ${e.message}`))
   const deletePlaylist = (id) => api.del(`/playlists/${id}`).then(() => setPlaylists((l) => l.filter((x) => x.id !== id))).catch((e) => setNotice(`Could not delete: ${e.message}`))
   const addToPlaylist = (id, songId) => api.put(`/playlists/${id}/songs/${songId}`).then(swap).catch((e) => setNotice(`Could not add the song: ${e.message}`))
+  const orderSave = useRef({})
+  const movePlaylistSong = (id, from, to) => {
+    const p = playlists.find((x) => x.id === id)
+    if (!p || from === to || to < 0 || to >= p.song_ids.length) return
+    const ids = [...p.song_ids]
+    const [moved] = ids.splice(from, 1)
+    ids.splice(to, 0, moved)
+    setPlaylists((l) => l.map((x) => (x.id === id ? { ...x, song_ids: ids } : x)))
+    const o = (orderSave.current[id] ??= { timer: 0, version: 0 })
+    const version = ++o.version
+    clearTimeout(o.timer)
+    o.timer = setTimeout(() => {
+      api.putJson(`/playlists/${id}/order`, { song_ids: ids })
+        .then((saved) => { if (version === o.version) swap(saved) }) // a newer move is on its way: keep that one
+        .catch((e) => {
+          if (version !== o.version) return
+          setNotice(`Could not save the new order: ${e.message}`)
+          api.get('/playlists').then(setPlaylists).catch(() => {}) // show what the server really has
+        })
+    }, 800)
+  }
   const removeFromPlaylist = (id, songId) => api.del(`/playlists/${id}/songs/${songId}`).then(swap).catch((e) => setNotice(`Could not remove the song: ${e.message}`))
 
   // Stop the music if the app closes (for example after logging out).
@@ -811,13 +851,14 @@ export function PlayerProvider({ children }) {
           document.head.appendChild(l)
         }).catch(() => {})
       })
-      .catch(() => setNotice('Cannot reach the TuneSpace server. Start the backend (uvicorn) and refresh. Showing preview songs.'))
+      .catch(() => setNotice('Cannot reach the TuneSpace server. Check your connection and refresh.'))
   }, [])
 
   useEffect(() => {
     const on = {
       timeupdate: () => {
         setTime(audio.currentTime)
+        countListening()
         stepFade(); maybeCrossfade(); checkSleep()
         ensureAhead()
         if (Date.now() - lastSave.current > 3000) { lastSave.current = Date.now(); saveNow() }
@@ -978,7 +1019,7 @@ export function PlayerProvider({ children }) {
   useEffect(() => { if (current?.id) setSessionInfo(current) }, [current?.id, current?.cover, current?.title, current?.artist])
 
   const value = {
-    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
+    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistSong,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
     playNext, addToQueue, moveQueued, clearQueued, toast, sleep, sleepLeft, setSleep,
     toggleFav, addFiles, setNotice, setQueueOpen,

@@ -2,9 +2,8 @@
   "name": "tunespace",
   "version": "1.0.0",
   "description": "",
-  "main": "vite.config.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "vitest run",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"
@@ -21,8 +20,11 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
+    "@testing-library/react": "16.3.0",
     "@vitejs/plugin-react": "^6.2.1",
+    "jsdom": "26.1.0",
     "tailwindcss": "^4.3.3",
-    "vite": "^8.3.5"
+    "vite": "^8.3.5",
+    "vitest": "4.1.12"
   }
 }

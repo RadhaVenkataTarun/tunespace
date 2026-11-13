@@ -22,6 +22,7 @@ class Song(SongIn):
     audio_url: str | None = None  # where the browser streams the audio from
     storage: str = "local"  # local or b2 (cloud)
     cover_url: str | None = None  # album / movie picture
+    plays: int = 0  # times listened to (counted after 30 seconds, or half of a short song)
 
 
 class PlaylistIn(BaseModel):
@@ -31,6 +32,10 @@ class PlaylistIn(BaseModel):
 class Playlist(PlaylistIn):
     id: int
     song_ids: list[int] = []
+
+
+class PlaylistOrder(BaseModel):
+    song_ids: list[int]  # every song of the playlist, in the new order
 
 
 class PlaylistDetail(Playlist):

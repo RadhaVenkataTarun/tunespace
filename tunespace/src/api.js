@@ -50,6 +50,7 @@ export const api = {
   del: (p) => req(p, { method: 'DELETE' }),
   send: (p, body) => json('POST', p, body),
   patch: (p, body) => json('PATCH', p, body),
+  putJson: (p, body) => json('PUT', p, body),
   upload: (p, formData) => req(p, { method: 'POST', body: formData }),
   putForm: (p, formData) => req(p, { method: 'PUT', body: formData }),
 }

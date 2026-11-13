@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd } from 'lucide-react'
+import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check } from 'lucide-react'
 import { groupBy } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth } from './api'
@@ -33,11 +33,24 @@ function Card({ hue, cover, title, sub, onClick, round }) {
     </button>
   )
 }
+// Library sorting. "Date added" uses the order songs were uploaded in.
+const byText = (k) => (a, b) => a[k].localeCompare(b[k], undefined, { sensitivity: 'base', numeric: true }) || a.id - b.id
+const SORTS = {
+  newest: { label: 'Recently added', fn: (a, b) => b.id - a.id },
+  oldest: { label: 'Oldest first', fn: (a, b) => a.id - b.id },
+  title: { label: 'Title (A–Z)', fn: byText('title') },
+  artist: { label: 'Artist (A–Z)', fn: byText('artist') },
+  album: { label: 'Album (A–Z)', fn: byText('album') },
+  plays: { label: 'Most played', fn: (a, b) => (b.plays || 0) - (a.plays || 0) || b.id - a.id },
+}
+const SORT_KEY = 'tunespace_sort'
+const recentlyAdded = (songs, n) => [...songs].sort(SORTS.newest.fn).slice(0, n)
+const mostPlayed = (songs, n) => songs.filter((s) => s.plays > 0).sort(SORTS.plays.fn).slice(0, n)
+
 const Grid = ({ children }) => <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">{children}</div>
 
 export function Home({ ctx }) {
   const { songs } = ctx
-  const byId = (id) => songs.find((s) => s.id === id)
   const h = new Date().getHours()
   const hello = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'
   return (
@@ -58,19 +71,25 @@ export function Home({ ctx }) {
           <Card key={name} hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={list[0].artist} onClick={() => ctx.play(list[0], list)} />
         ))}
       </Grid>
-      <H2>Your songs</H2>
-      <SongList list={songs.slice(0, 5)} ctx={ctx} />
+      <H2>Recently added</H2>
+      <SongList list={recentlyAdded(songs, 5)} ctx={ctx} />
+      <H2>Most played</H2>
+      {mostPlayed(songs, 5).length
+        ? <SongList list={mostPlayed(songs, 5)} ctx={ctx} showPlays />
+        : <Empty>Songs you listen to for at least 30 seconds are counted here.</Empty>}
     </>
   )
 }
 
 export function MyLibrary({ ctx }) {
   const { songs } = ctx
-  const byId = (id) => songs.find((s) => s.id === id)
   const [q, setQ] = useState('')
   const [genre, setGenre] = useState('All')
+  const [sort, setSort] = useState(() => { try { return SORTS[localStorage.getItem(SORT_KEY)] ? localStorage.getItem(SORT_KEY) : 'newest' } catch { return 'newest' } })
+  const changeSort = (v) => { setSort(v); try { localStorage.setItem(SORT_KEY, v) } catch {} }
   const genres = ['All', ...new Set(songs.map((s) => s.genre))]
-  const matched = q.trim() ? searchLibrary(songs, q).songs : songs
+  const searching = q.trim() !== ''
+  const matched = searching ? searchLibrary(songs, q).songs : [...songs].sort(SORTS[sort].fn)
   const list = matched.filter((s) => genre === 'All' || s.genre === genre)
   return (
     <>
@@ -85,12 +104,19 @@ export function MyLibrary({ ctx }) {
         <Search size={18} className="text-mute" />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search songs, artists, albums" className="w-full bg-transparent outline-none placeholder:text-mute" />
       </label>
+      <label className="mb-4 flex items-center gap-2 text-sm">
+        <span className="text-mute">Sort by</span>
+        <select value={sort} onChange={(e) => changeSort(e.target.value)} disabled={searching} className="rounded-lg bg-raised px-3 py-2 font-semibold disabled:opacity-50">
+          {Object.entries(SORTS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+        </select>
+        {searching && <span className="text-mute">(best matches first while searching)</span>}
+      </label>
       <div className="flex gap-2 mb-4 overflow-x-auto">
         {genres.map((g) => (
           <button key={g} onClick={() => setGenre(g)} className={`rounded-full px-4 py-1.5 text-sm font-semibold whitespace-nowrap ${genre === g ? 'bg-accent text-bg' : 'bg-raised text-ink'}`}>{g}</button>
         ))}
       </div>
-      {list.length ? <SongList list={list} ctx={ctx} /> : <Empty>No songs match “{q}”. Try a different word or clear the genre filter.</Empty>}
+      {list.length ? <SongList list={list} ctx={ctx} showPlays={sort === 'plays' && !searching} /> : <Empty>No songs match “{q}”. Try a different word or clear the genre filter.</Empty>}
     </>
   )
 }
@@ -123,7 +149,6 @@ export function SearchPage({ ctx }) {
 
 export function Albums({ ctx }) {
   const { songs } = ctx
-  const byId = (id) => songs.find((s) => s.id === id)
   return (
     <>
       <Title sub="Grouped from your song details">Albums</Title>
@@ -138,7 +163,6 @@ export function Albums({ ctx }) {
 
 export function Artists({ ctx }) {
   const { songs } = ctx
-  const byId = (id) => songs.find((s) => s.id === id)
   return (
     <>
       <Title>Artists</Title>
@@ -212,6 +236,7 @@ export function PlaylistDetail({ ctx }) {
   const nav = useNavigate()
   const p = ctx.playlists.find((x) => x.id === Number(id))
   const [editing, setEditing] = useState(false)
+  const [ordering, setOrdering] = useState(false)
   const [name, setName] = useState('')
   if (!p) return (<><Title>Playlist not found</Title><Link to="/playlists" className="font-semibold text-accent">Back to playlists</Link></>)
   const list = songsOf(ctx, p)
@@ -236,19 +261,29 @@ export function PlaylistDetail({ ctx }) {
           <div className="mt-4 flex flex-wrap gap-2">
             <button disabled={!list.length} onClick={() => ctx.play(list[0], list)} className={`${pill} disabled:opacity-50`}><Play size={18} fill="currentColor" /> Play all</button>
             <button disabled={!list.length} onClick={() => ctx.addToQueue(list)} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold disabled:opacity-50"><ListEnd size={16} /> Add to queue</button>
+            <button disabled={list.length < 2} onClick={() => setOrdering(!ordering)} aria-pressed={ordering} className={`inline-flex items-center gap-2 rounded-full border px-4 py-2.5 font-semibold disabled:opacity-50 ${ordering ? 'border-accent bg-accent text-bg' : 'border-line'}`}>
+              {ordering ? <><Check size={16} /> Done</> : <><ArrowUpDown size={16} /> Reorder</>}
+            </button>
             <button onClick={() => { setName(p.name); setEditing(true) }} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold"><Pencil size={16} /> Rename</button>
             <button onClick={remove} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold"><Trash2 size={16} /> Delete</button>
           </div>
         </div>
       </div>
-      {list.length ? <SongList list={list} ctx={ctx} onRemove={(s) => ctx.removeFromPlaylist(p.id, s.id)} /> : <Empty>This playlist is empty. Use the <Plus size={14} className="inline -mt-1" /> button next to a song to add it.</Empty>}
+      {ordering && list.length > 1 && <p className="mb-2 text-sm text-mute">Use the arrows to move songs. The new order is saved automatically.</p>}
+      {list.length ? (
+        <SongList list={list} ctx={ctx} onRemove={(s) => ctx.removeFromPlaylist(p.id, s.id)}
+          reorder={ordering && list.length > 1 ? (from, to) => {
+            // positions in the visible list match the playlist, unless a song in it was deleted meanwhile
+            const ids = p.song_ids
+            ctx.movePlaylistSong(p.id, ids.indexOf(list[from].id), ids.indexOf(list[to].id))
+          } : null} />
+      ) : <Empty>This playlist is empty. Use the <Plus size={14} className="inline -mt-1" /> button next to a song to add it.</Empty>}
     </>
   )
 }
 
 export function Favourites({ ctx }) {
   const { songs } = ctx
-  const byId = (id) => songs.find((s) => s.id === id)
   const list = songs.filter((s) => ctx.favs.has(s.id))
   return (
     <>
@@ -262,7 +297,6 @@ export function Favourites({ ctx }) {
 
 export function Recent({ ctx }) {
   const { songs } = ctx
-  const byId = (id) => songs.find((s) => s.id === id)
   return (
     <>
       <Title>Recently Played</Title>

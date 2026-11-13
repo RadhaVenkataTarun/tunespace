@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from ..db import get_db
-from ..schemas import Playlist, PlaylistDetail, PlaylistIn
+from ..schemas import Playlist, PlaylistDetail, PlaylistIn, PlaylistOrder
 from .songs import COLS, get_row_or_404, to_song
 
 router = APIRouter(prefix="/playlists", tags=["playlists"])
@@ -59,6 +59,19 @@ def add_song(playlist_id: int, song_id: int, db=Depends(get_db)):
         "INSERT OR IGNORE INTO playlist_songs (playlist_id, song_id, position) "
         "VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM playlist_songs WHERE playlist_id = ?))",
         (playlist_id, song_id, playlist_id),
+    )
+    return build(db, playlist_id)
+
+
+@router.put("/{playlist_id}/order", response_model=Playlist)
+def reorder(playlist_id: int, body: PlaylistOrder, db=Depends(get_db)):
+    """Saves a new order. The list must contain exactly the playlist's songs, each once."""
+    current = build(db, playlist_id)["song_ids"]
+    if sorted(body.song_ids) != sorted(current) or len(set(body.song_ids)) != len(body.song_ids):
+        raise HTTPException(409, "The playlist changed meanwhile (a song was added or removed). Reload and try again.")
+    db.executemany(
+        "UPDATE playlist_songs SET position = ? WHERE playlist_id = ? AND song_id = ?",
+        [(n, playlist_id, sid) for n, sid in enumerate(body.song_ids, start=1)],
     )
     return build(db, playlist_id)
 

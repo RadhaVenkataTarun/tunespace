@@ -14,7 +14,7 @@ from .songs import get_row_or_404, to_song
 
 router = APIRouter(tags=["favourites, recent and storage"])
 MAX_RECENT = 50
-SONG_COLS = "songs.id, title, artist, album, genre, duration, filename, storage, cover, cover_storage"
+SONG_COLS = "songs.id, title, artist, album, genre, duration, filename, storage, cover, cover_storage, play_count"
 
 
 @router.get("/favourites", response_model=list[Song])

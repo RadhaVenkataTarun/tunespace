@@ -19,7 +19,7 @@ audio_router = APIRouter(prefix="/songs", tags=["songs"])  # protected by a medi
 
 ALLOWED_EXT = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
 MAX_BYTES = 100 * 1024 * 1024  # 100 MB per file
-COLS = "id, title, artist, album, genre, duration, filename, storage, cover, cover_storage"
+COLS = "id, title, artist, album, genre, duration, filename, storage, cover, cover_storage, play_count"
 
 
 def looks_like_audio(head: bytes) -> bool:
@@ -38,6 +38,7 @@ def to_song(row: sqlite3.Row) -> dict:
     filename = d.pop("filename")
     cover = d.pop("cover", None)
     d.pop("cover_storage", None)
+    d["plays"] = d.pop("play_count", 0) or 0
     d["audio_url"] = f"/api/songs/{d['id']}/audio" if filename else None
     d["cover_url"] = f"/api/songs/{d['id']}/cover?v={cover}" if cover else None
     return d
@@ -118,6 +119,14 @@ def find_duplicate(db, digest: str, size: int):
 
 def duplicate_message(row) -> str:
     return f"Already in your library as “{row['title']}” by {row['artist']}"
+
+
+@router.post("/{song_id}/played")
+def count_play(song_id: int, db=Depends(get_db)):
+    """The app calls this once you have listened to a song for 30 seconds (or half of a short song)."""
+    get_row_or_404(db, song_id)
+    db.execute("UPDATE songs SET play_count = play_count + 1 WHERE id = ?", (song_id,))
+    return {"plays": db.execute("SELECT play_count FROM songs WHERE id = ?", (song_id,)).fetchone()[0]}
 
 
 @router.get("/duplicate-check")
