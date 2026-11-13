@@ -4,7 +4,7 @@ import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd }
 import { groupBy } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth } from './api'
-import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY } from './player'
+import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY, KEEPALIVE_KEY, isAndroid } from './player'
 import AddSongs from './components/AddSongs'
 import Cover from './components/Cover'
 import SongList from './components/SongList'
@@ -484,9 +484,17 @@ function FastSwitchSetting({ ctx }) {
   const s = ctx.fastSwitch
   const [mode, setMode] = useState(() => { try { return localStorage.getItem(PLAYMODE_KEY) || 'memory' } catch { return 'memory' } })
   const changeMode = (v) => { setMode(v); try { localStorage.setItem(PLAYMODE_KEY, v) } catch {} }
+  const [keep, setKeep] = useState(() => { try { return localStorage.getItem(KEEPALIVE_KEY) !== 'off' } catch { return true } })
+  const changeKeep = (on) => { setKeep(on); try { localStorage.setItem(KEEPALIVE_KEY, on ? 'on' : 'off') } catch {} }
   return (
     <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
       <p className="font-bold">Playing with the screen off</p>
+      {isAndroid() && (
+        <label className="mt-2 flex items-start justify-between gap-4 text-sm">
+          <span className="text-mute"><b className="text-ink">Keep the lock-screen player between songs</b><br />A silent sound runs alongside the music, so Android does not take the sound away when one song ends. Recommended.</span>
+          <input type="checkbox" checked={keep} onChange={(e) => changeKeep(e.target.checked)} className="mt-1 h-5 w-5 shrink-0 accent-accent" />
+        </label>
+      )}
       <label className="mt-2 flex items-center justify-between gap-4 text-sm">
         <span className="text-mute">How songs are played</span>
         <select value={mode} onChange={(e) => changeMode(e.target.value)} className="rounded-lg bg-raised px-3 py-2">

@@ -26,6 +26,24 @@ const readDuration = (url) =>
 export const PLAYMODE_KEY = 'tunespace_playmode'
 const streamOnly = () => { try { return localStorage.getItem(PLAYMODE_KEY) === 'stream' } catch { return false } }
 
+// Android: Chrome gives up the right to play sound ("audio focus") the moment a song ends and no other player is
+// running, and must ask Android again for the next song; with the screen off Android may refuse, and Chrome then
+// pauses the new song at once. A silent looping player that runs alongside the music keeps the session alive
+// between songs. On by default on Android, can be turned off in Settings. (iPhones only allow one player.)
+export const KEEPALIVE_KEY = 'tunespace_keepalive'
+export const isAndroid = () => /Android/i.test(navigator.userAgent)
+const keepAliveOn = () => { if (!isAndroid()) return false; try { return localStorage.getItem(KEEPALIVE_KEY) !== 'off' } catch { return true } }
+const silentWav = (secs = 20, rate = 8000) => { // 20 s of digital silence (8-bit mono), made on the phone
+  const b = new Uint8Array(44 + secs * rate)
+  const v = new DataView(b.buffer)
+  const text = (o, t) => [...t].forEach((c, k) => { b[o + k] = c.charCodeAt(0) })
+  text(0, 'RIFF'); v.setUint32(4, 36 + secs * rate, true); text(8, 'WAVE'); text(12, 'fmt ')
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true)
+  v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); text(36, 'data'); v.setUint32(40, secs * rate, true)
+  b.fill(128, 44) // 128 = silence for 8-bit sound
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))
+}
+
 // Crossfade length in seconds (0 = off), set in Settings.
 export const CROSSFADE_KEY = 'tunespace_crossfade'
 const fadeSecs = () => { try { const n = Number(localStorage.getItem(CROSSFADE_KEY)); return n > 0 && n <= 12 ? n : 0 } catch { return 0 } }
@@ -91,7 +109,7 @@ const setSessionInfo = (s) => {
 const logDevice = () => {
   const installed = window.matchMedia?.('(display-mode: standalone)').matches ? 'installed app' : 'browser tab'
   const ua = navigator.userAgent.replace(/^Mozilla\/5\.0 /, '').slice(0, 160)
-  log('device', `${installed}; play mode: ${streamOnly() ? 'stream' : 'memory'}; crossfade: ${fadeSecs() || 'off'}; ${ua}`)
+  log('device', `${installed}; play mode: ${streamOnly() ? 'stream' : 'memory'}; crossfade: ${fadeSecs() || 'off'}; keep-alive: ${keepAliveOn() ? 'on' : 'off'}; ${ua}`)
 }
 // One line describing the player, for the log.
 const playerState = (a) => {
@@ -123,6 +141,22 @@ export function PlayerProvider({ children }) {
     return el
   })
   const fade = useRef(null) // { id, D, starting, handoff, t0, timer, giveUp } while a crossfade runs
+  // Silent keep-alive player (Android): plays while the music plays, including the moments between songs.
+  const [keep] = useState(() => {
+    const el = new Audio()
+    el.loop = true
+    el.preload = 'auto'
+    el.setAttribute('playsinline', '')
+    el.style.display = 'none'
+    document.body.appendChild(el)
+    return el
+  })
+  const keepAlive = (on) => {
+    if (!on || !keepAliveOn()) { if (!keep.paused) keep.pause(); return }
+    if (!keep.getAttribute('src')) keep.src = silentWav()
+    keep.volume = 1 // must not be muted: Chrome pauses muted players in the background
+    if (keep.paused) keep.play().then(() => log('keep-alive running')).catch((e) => log('keep-alive could not start', e?.name || 'error'))
+  }
   // Sleep timer: { mode: 'time', until } or { mode: 'song' }. Only when you set it; cleared once it has stopped the music.
   const [sleep, setSleepState] = useState(null)
   const sleepRef = useRef(null)
@@ -394,14 +428,14 @@ export function PlayerProvider({ children }) {
         live.current = { ...live.current, queue: q, index: ni }
         setQueue(q); setIndex(ni)
         activate(q[ni])
-        setPlaying(false); setSessionState('paused'); saveNow()
+        setPlaying(false); setSessionState('paused'); saveNow(); keepAlive(false)
         return say('Sleep timer: music stopped')
       }
       return start(q, ni, auto)
     }
     audio.pause() // a song finishing on its own stops at the end of the queue
     audio.currentTime = 0
-    setPlaying(false); setSessionState('paused'); saveNow()
+    setPlaying(false); setSessionState('paused'); saveNow(); keepAlive(false)
     log('end of the queue')
   }
 
@@ -522,6 +556,7 @@ export function PlayerProvider({ children }) {
   const giveUp = (s, e) => {
     log('stopped', e ? `the phone refused to play (${e.name})` : 'songs would not load; the connection may be down')
     skipStreak.current = 0
+    keepAlive(false)
     pendingPlay.current = true // start again as soon as you open the app or press Play
     setBuffering(false); setPlaying(false); setSessionState('paused')
     setNotice(e ? 'Your phone paused the music. Tap Play to continue.' : `Could not load “${s.title}”. Check your connection and tap Play to try again.`)
@@ -598,6 +633,7 @@ export function PlayerProvider({ children }) {
     clearSleep()
     endFade()
     if (!audio.paused) { pauseBy.current = 'sleep timer'; audio.pause() }
+    keepAlive(false)
     pendingPlay.current = false
     audio.volume = volumeRef.current
     log('sleep timer: music stopped')
@@ -794,7 +830,7 @@ export function PlayerProvider({ children }) {
         }
         syncPosition(audio)
       },
-      play: () => { pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
+      play: () => { keepAlive(true); pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
       pause: () => {
         // A song reaching its end also fires "pause". The next song starts straight away, so the lock screen
         // keeps saying "playing"; otherwise the phone may remove the media notification in between.
@@ -815,10 +851,12 @@ export function PlayerProvider({ children }) {
             .then(() => log('carried on after the phone paused the new song'))
             .catch((e) => {
               log('the phone refused to carry on', e?.name || 'error')
+              keepAlive(false)
               setPlaying(false); setSessionState('paused'); saveNow()
             })
           return
         }
+        keepAlive(false) // a real pause: let the phone know the music has stopped
         log(by ? `paused by ${by}` : 'PAUSED BY THE PHONE', by ? `at ${fmtTime(audio.currentTime)}` :
           `at ${fmtTime(audio.currentTime)} [${playerState(audio)}] (if not at the start of a song: another app, a call or notification, or headphones / Bluetooth)`)
         setPlaying(false); setSessionState('paused'); syncPosition(audio); saveNow()
