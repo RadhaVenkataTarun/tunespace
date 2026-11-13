@@ -31,9 +31,11 @@ class Cloud:
         while True:
             page = self.client.list_object_versions(**kw)
             for v in page.get("Versions", []):
-                out.append({"key": v["Key"], "version_id": v["VersionId"], "marker": False})
+                out.append({"key": v["Key"], "version_id": v["VersionId"], "marker": False,
+                            "latest": v.get("IsLatest"), "modified": v.get("LastModified")})
             for v in page.get("DeleteMarkers", []):
-                out.append({"key": v["Key"], "version_id": v["VersionId"], "marker": True})
+                out.append({"key": v["Key"], "version_id": v["VersionId"], "marker": True,
+                            "latest": v.get("IsLatest"), "modified": v.get("LastModified")})
             if not page.get("IsTruncated"):
                 return out
             kw["KeyMarker"] = page["NextKeyMarker"]
@@ -57,6 +59,25 @@ class Cloud:
         if left:
             raise DeleteError(f"{len(left)} version(s) of {key} are still in the Backblaze bucket.")
         return len(mine)
+
+    def prune_versions(self, key: str, keep: int) -> int:
+        """Keeps only the `keep` newest saved versions of exactly this file; permanently removes older versions
+        and hide markers, so they stop using your 10 GB. The newest version is never removed.
+        Returns how many were removed. Raises DeleteError on any problem.
+        """
+        keep = max(1, keep)
+        try:
+            mine = [v for v in self.list_versions(key) if v["key"] == key]  # exact name only
+            data = [v for v in mine if not v["marker"]]
+            if data and all(v["modified"] for v in data):
+                data.sort(key=lambda v: v["modified"], reverse=True)  # newest first
+            data.sort(key=lambda v: not v["latest"])  # the current version always comes first (stable sort)
+            old = data[keep:] + [v for v in mine if v["marker"]]
+            for v in old:
+                self.client.delete_object(Bucket=self.bucket, Key=key, VersionId=v["version_id"])
+        except Exception as e:
+            raise DeleteError(f"Backblaze could not remove old versions of {key} ({describe(e)}).") from e
+        return len(old)
 
     def presign_get(self, key: str, seconds: int = 3600) -> str:
         return self.client.generate_presigned_url(

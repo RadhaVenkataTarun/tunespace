@@ -1,5 +1,6 @@
 import itertools
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -30,13 +31,23 @@ class FakeS3:
             self.items = [i for i in self.items if not (i["key"] == Key and i["vid"] == VersionId)]
 
     def list_object_versions(self, Bucket, Prefix="", KeyMarker=None, VersionIdMarker=None):
-        rows = [i for i in self.items if i["key"].startswith(Prefix)]
+        # Like Backblaze: per name, newest first, with upload time and an "is the current one" flag.
+        order = {i["vid"]: n for n, i in enumerate(self.items)}
+        rows = sorted((i for i in self.items if i["key"].startswith(Prefix)), key=lambda i: (i["key"], -order[i["vid"]]))
+        newest = {}
+        for i in self.items:
+            newest[i["key"]] = i["vid"]
         start = int(KeyMarker) if KeyMarker else 0
         chunk = rows[start:start + self.page]
         more = start + self.page < len(rows)
+        t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+        def row(i):
+            return {"Key": i["key"], "VersionId": i["vid"], "IsLatest": newest[i["key"]] == i["vid"],
+                    "LastModified": t0 + timedelta(seconds=order[i["vid"]])}
         out = {
-            "Versions": [{"Key": i["key"], "VersionId": i["vid"]} for i in chunk if not i["marker"]],
-            "DeleteMarkers": [{"Key": i["key"], "VersionId": i["vid"]} for i in chunk if i["marker"]],
+            "Versions": [row(i) for i in chunk if not i["marker"]],
+            "DeleteMarkers": [row(i) for i in chunk if i["marker"]],
             "IsTruncated": more,
         }
         if more:

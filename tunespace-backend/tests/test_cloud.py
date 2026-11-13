@@ -23,6 +23,9 @@ class FakeCloud:
     def delete(self, key):
         self.objects.pop(key, None)
 
+    def prune_versions(self, key, keep):
+        return 0  # this fake keeps only one copy of each file
+
     def presign_get(self, key, seconds=3600):
         return f"https://fake-b2.example/{key}?sig=1"
 
