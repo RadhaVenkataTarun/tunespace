@@ -46,9 +46,11 @@ def init_db():
     con = sqlite3.connect(DB_FILE)
     con.executescript(SCHEMA)
     have = [r[1] for r in con.execute("PRAGMA table_info(songs)")]
-    for name, ddl in (("storage", "TEXT NOT NULL DEFAULT 'local'"), ("cover", "TEXT"), ("cover_storage", "TEXT NOT NULL DEFAULT 'local'")):
+    for name, ddl in (("storage", "TEXT NOT NULL DEFAULT 'local'"), ("cover", "TEXT"), ("cover_storage", "TEXT NOT NULL DEFAULT 'local'"),
+                      ("file_hash", "TEXT")):  # file_hash: SHA-256 fingerprint of the audio file, to refuse duplicates
         if name not in have:  # upgrade a database made by an earlier phase
             con.execute(f"ALTER TABLE songs ADD COLUMN {name} {ddl}")
+    con.execute("CREATE INDEX IF NOT EXISTS songs_file_hash ON songs (file_hash)")
     con.commit()
     con.close()
 

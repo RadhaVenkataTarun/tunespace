@@ -18,7 +18,9 @@ class FakeS3:
         self.ids = itertools.count(1)
 
     def upload_file(self, filename, bucket, key, ExtraArgs=None):
-        self.items.append({"key": key, "vid": f"v{next(self.ids)}", "marker": False})
+        import os
+        size = os.path.getsize(filename) if os.path.exists(str(filename)) else 1
+        self.items.append({"key": key, "vid": f"v{next(self.ids)}", "marker": False, "size": size})
 
     def delete_object(self, Bucket, Key, VersionId=None):
         if self.fail_delete:
@@ -44,7 +46,7 @@ class FakeS3:
 
         def row(i):
             return {"Key": i["key"], "VersionId": i["vid"], "IsLatest": newest[i["key"]] == i["vid"],
-                    "LastModified": t0 + timedelta(seconds=order[i["vid"]])}
+                    "LastModified": t0 + timedelta(seconds=order[i["vid"]]), "Size": i.get("size", 0)}
         out = {
             "Versions": [row(i) for i in chunk if not i["marker"]],
             "DeleteMarkers": [row(i) for i in chunk if i["marker"]],

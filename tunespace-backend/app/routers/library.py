@@ -66,7 +66,7 @@ def cloud_host() -> str | None:
 
 
 @router.get("/storage")
-def storage_usage(db=Depends(get_db)):
+def storage_usage(fresh: bool = False, db=Depends(get_db)):
     r = db.execute(
         "SELECT COUNT(*) AS n,"
         " COALESCE(SUM(CASE WHEN storage = 'b2' THEN size END), 0) AS cloud,"
@@ -74,11 +74,14 @@ def storage_usage(db=Depends(get_db)):
         " SUM(CASE WHEN storage = 'local' THEN 1 ELSE 0 END) AS local_n"
         " FROM songs WHERE filename IS NOT NULL"
     ).fetchone()
+    real = storage.cloud_usage(force=fresh)  # what Backblaze really holds; None if it cannot be measured
     return {
         "songs": r["n"],
         "cloud_enabled": storage.get_cloud() is not None,
         "cloud_host": cloud_host(),
-        "cloud_bytes": r["cloud"],
+        "cloud_bytes": real["total"] if real else r["cloud"],
+        "cloud_measured": real is not None,
+        "cloud_breakdown": real,
         "cloud_quota_bytes": config.quota_bytes(),
         "local_bytes": r["local"],
         "local_songs": r["local_n"] or 0,
@@ -95,6 +98,7 @@ def move_to_cloud(db=Depends(get_db)):
     if cloud is None:
         raise HTTPException(503, "Cloud storage is not set up on this server. Check the B2 lines in the .env file.")
     used = db.execute("SELECT COALESCE(SUM(size), 0) FROM songs WHERE storage = 'b2'").fetchone()[0]
+    used = max(used, storage.last_usage_total())
     moved, skipped_full, failed = 0, 0, []
 
     def put(path, key):

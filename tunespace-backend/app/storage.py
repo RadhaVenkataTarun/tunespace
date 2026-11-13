@@ -32,10 +32,10 @@ class Cloud:
             page = self.client.list_object_versions(**kw)
             for v in page.get("Versions", []):
                 out.append({"key": v["Key"], "version_id": v["VersionId"], "marker": False,
-                            "latest": v.get("IsLatest"), "modified": v.get("LastModified")})
+                            "latest": v.get("IsLatest"), "modified": v.get("LastModified"), "size": v.get("Size") or 0})
             for v in page.get("DeleteMarkers", []):
                 out.append({"key": v["Key"], "version_id": v["VersionId"], "marker": True,
-                            "latest": v.get("IsLatest"), "modified": v.get("LastModified")})
+                            "latest": v.get("IsLatest"), "modified": v.get("LastModified"), "size": 0})
             if not page.get("IsTruncated"):
                 return out
             kw["KeyMarker"] = page["NextKeyMarker"]
@@ -79,6 +79,25 @@ class Cloud:
             raise DeleteError(f"Backblaze could not remove old versions of {key} ({describe(e)}).") from e
         return len(old)
 
+    def usage(self) -> dict:
+        """What the whole bucket really holds, in bytes, the way Backblaze counts it (old hidden versions included)."""
+        out = {"songs": 0, "covers": 0, "backups": 0, "old_versions": 0, "other": 0}
+        for v in self.list_versions(""):
+            if v["marker"]:
+                continue
+            if v["latest"] is False:
+                out["old_versions"] += v["size"]  # hidden older copies still count towards the 10 GB
+            elif v["key"].startswith("audio/"):
+                out["songs"] += v["size"]
+            elif v["key"].startswith("covers/"):
+                out["covers"] += v["size"]
+            elif v["key"].startswith("backup/"):
+                out["backups"] += v["size"]
+            else:
+                out["other"] += v["size"]
+        out["total"] = sum(out.values())
+        return out
+
     def presign_get(self, key: str, seconds: int = 3600) -> str:
         return self.client.generate_presigned_url(
             "get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=seconds
@@ -94,6 +113,36 @@ class Cloud:
             if code in ("404", "NoSuchKey", "NotFound"):
                 return False
             raise
+
+
+# Measuring the bucket lists every file, which the free plan limits per day, so the result is kept for a while
+# and measured again only after something changed (or after USAGE_MAX_AGE seconds).
+USAGE_MAX_AGE = 600
+_usage = {"at": None, "data": None}  # at: when measured (None = needs measuring)
+
+
+def cloud_usage(force: bool = False) -> dict | None:
+    """Real bucket usage, or None when it cannot be measured. Falls back to the last measurement on errors."""
+    import time
+    cloud = get_cloud()
+    if cloud is None:
+        return None
+    if not force and _usage["at"] is not None and time.monotonic() - _usage["at"] < USAGE_MAX_AGE:
+        return _usage["data"]
+    try:
+        _usage["data"], _usage["at"] = cloud.usage(), time.monotonic()
+    except Exception as e:
+        print("Could not measure the cloud storage:", describe(e))
+    return _usage["data"]
+
+
+def usage_changed():
+    """Something was uploaded or deleted: measure again next time (the old number stays as a fallback)."""
+    _usage["at"] = None
+
+
+def last_usage_total() -> int:
+    return (_usage["data"] or {}).get("total", 0)
 
 
 @lru_cache

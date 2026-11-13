@@ -64,18 +64,23 @@ def test_favourites_recent_and_cascade(c):
     assert c.put("/api/favourites/99").status_code == 404
 
 
-def wav_bytes(n=800):
+def wav_bytes(n=800, seed=0):
     import struct
-    data = b"\x00\x00" * n
+    data = seed.to_bytes(4, "little") + b"\x00\x00" * (n - 2)  # a different seed gives a different file
     return b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16) + b"data" + struct.pack("<I", len(data)) + data
 
 
+_seeds = __import__("itertools").count(1)
+
+
 def upload(c, name="Hey - Song.wav", content=None, **form):
-    return c.post("/api/songs/upload", files={"file": (name, content or wav_bytes(), "audio/wav")}, data=form)
+    """Uploads a file. Without content, every call sends a different file (the same file twice is refused)."""
+    content = content if content is not None else wav_bytes(seed=next(_seeds))
+    return c.post("/api/songs/upload", files={"file": (name, content, "audio/wav")}, data=form)
 
 
 def test_upload_stream_delete(c):
-    r = upload(c, title="Song", artist="Hey", duration="12")
+    r = upload(c, content=wav_bytes(), title="Song", artist="Hey", duration="12")
     assert r.status_code == 201
     s = r.json()
     assert s["audio_url"] == f"/api/songs/{s['id']}/audio" and s["duration"] == 12

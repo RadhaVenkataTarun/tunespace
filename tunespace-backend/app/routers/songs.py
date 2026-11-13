@@ -1,3 +1,4 @@
+import hashlib
 import mimetypes
 import sqlite3
 from pathlib import Path
@@ -63,6 +64,96 @@ def list_songs(q: str = "", genre: str = "", album: str = "", artist: str = "", 
     return [to_song(r) for r in db.execute(sql + " ORDER BY id", args)]
 
 
+# ---------- Duplicates: the same audio file is never stored twice ----------
+
+def sha256_of(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def hash_stored(row) -> str | None:
+    """Fingerprint of a song uploaded before fingerprints existed (downloads it once if it is in the cloud)."""
+    try:
+        if row["storage"] == "b2":
+            cloud = storage.get_cloud()
+            if cloud is None:
+                return None
+            tmp = database.DATA_DIR / f"check-{uuid4().hex}"
+            try:
+                return sha256_of(tmp) if cloud.download_file(f"audio/{row['filename']}", tmp) else None
+            finally:
+                tmp.unlink(missing_ok=True)
+        path = database.UPLOAD_DIR / row["filename"]
+        return sha256_of(path) if path.exists() else None
+    except Exception as e:
+        print("Could not check an older song for duplicates:", e)
+        return None
+
+
+def find_duplicate(db, digest: str, size: int):
+    """The song that already has exactly this audio file, or None.
+
+    Songs uploaded before fingerprints were stored are only checked when their size matches to the byte
+    (almost always a real duplicate); their fingerprint is then saved so this happens once per song.
+    """
+    row = db.execute("SELECT id, title, artist FROM songs WHERE file_hash = ?", (digest,)).fetchone()
+    if row:
+        return row
+    older = db.execute(
+        "SELECT id, title, artist, filename, storage FROM songs WHERE file_hash IS NULL AND filename IS NOT NULL AND size = ?",
+        (size,),
+    ).fetchall()
+    for cand in older:
+        h = hash_stored(cand)
+        if h:
+            db.execute("UPDATE songs SET file_hash = ? WHERE id = ?", (h, cand["id"]))
+            db.commit()  # keep it even if this upload is then refused, so the file is never downloaded again
+            if h == digest:
+                return cand
+    return None
+
+
+def duplicate_message(row) -> str:
+    return f"Already in your library as “{row['title']}” by {row['artist']}"
+
+
+@router.get("/duplicate-check")
+def duplicate_check(sha256: str, size: int, db=Depends(get_db)):
+    """Lets the app skip uploading a file that is already in the library."""
+    digest = sha256.strip().lower()
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise HTTPException(422, "sha256 must be 64 hexadecimal characters.")
+    row = find_duplicate(db, digest, size)
+    return {"duplicate": {"id": row["id"], "title": row["title"], "artist": row["artist"], "message": duplicate_message(row)} if row else None}
+
+
+@router.get("/duplicates")
+def list_duplicates(db=Depends(get_db)):
+    """Groups of songs already in the library that are the same file (same fingerprint, or same size to the byte)."""
+    rows = db.execute(
+        "SELECT id, title, artist, album, size, file_hash FROM songs WHERE filename IS NOT NULL AND size > 0 ORDER BY id"
+    ).fetchall()
+    by_hash, unhashed = {}, {}
+    for r in rows:
+        if r["file_hash"]:
+            by_hash.setdefault(r["file_hash"], []).append(r)
+        else:
+            unhashed.setdefault(r["size"], []).append(r)
+    groups = list(by_hash.values())
+    for size, members in unhashed.items():
+        # an older song (no fingerprint yet) joins the one fingerprinted song of exactly the same size, if there is one
+        same = [g for g in by_hash.values() if g[0]["size"] == size]
+        if len(same) == 1:
+            same[0].extend(members)
+        else:
+            groups.append(members)
+    return [[{"id": m["id"], "title": m["title"], "artist": m["artist"], "album": m["album"]} for m in g]
+            for g in groups if len(g) > 1]
+
+
 @router.post("", response_model=Song, status_code=201)
 def create_song(body: SongIn, db=Depends(get_db)):
     """Register song details only (no audio file)."""
@@ -95,6 +186,7 @@ async def upload_song(
     stored = f"{uuid4().hex}{ext}"
     dest = database.UPLOAD_DIR / stored
     size = len(head)
+    fingerprint = hashlib.sha256(head)
     try:
         with open(dest, "wb") as out:
             out.write(head)
@@ -102,10 +194,17 @@ async def upload_song(
                 size += len(chunk)
                 if size > MAX_BYTES:
                     raise HTTPException(413, f"File is larger than {MAX_BYTES // (1024 * 1024)} MB.")
+                fingerprint.update(chunk)
                 out.write(chunk)
     except Exception:
         dest.unlink(missing_ok=True)  # never keep a half-uploaded file
         raise
+
+    digest = fingerprint.hexdigest()
+    dup = await run_in_threadpool(find_duplicate, db, digest, size)
+    if dup:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(409, duplicate_message(dup))
 
     # Read the tags inside the file: title, artist, album and the embedded movie / album picture.
     tags = await run_in_threadpool(covers.read_tags, dest)
@@ -121,6 +220,7 @@ async def upload_song(
     cloud = storage.get_cloud()
     if cloud:
         used = db.execute("SELECT COALESCE(SUM(size), 0) FROM songs WHERE storage = 'b2'").fetchone()[0]
+        used = max(used, storage.last_usage_total())  # the real bucket size once measured (pictures, backups...)
         if used + size <= config.quota_bytes():
             try:
                 await run_in_threadpool(cloud.upload_file, dest, f"audio/{stored}", mimetypes.guess_type(stored)[0])
@@ -134,8 +234,8 @@ async def upload_song(
         raise HTTPException(507, "Cloud storage is full or unreachable, so the song was not saved. Free some space or try again later.")
 
     cur = db.execute(
-        "INSERT INTO songs (title, artist, album, genre, duration, filename, size, storage, cover, cover_storage)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO songs (title, artist, album, genre, duration, filename, size, storage, cover, cover_storage, file_hash)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             (tags.get("title") or title.strip() or Path(original).stem)[:200],
             (tags.get("artist") or artist.strip() or "Unknown artist")[:200],
@@ -147,6 +247,7 @@ async def upload_song(
             where,
             cover[0] if cover else None,
             cover[1] if cover else "local",
+            digest,
         ),
     )
     return to_song(get_row_or_404(db, cur.lastrowid))

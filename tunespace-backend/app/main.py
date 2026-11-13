@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from . import storage
 from .db import init_db
 from .dbsync import dbsync, restore_if_missing
 from .auth import require_user
@@ -45,6 +46,7 @@ async def back_up_after_changes(request, call_next):
     changed = request.method in ("POST", "PUT", "PATCH", "DELETE") and not request.url.path.startswith("/api/recent/")
     if changed and response.status_code < 400:
         dbsync.mark_dirty()
+        storage.usage_changed()
     return response
 
 
