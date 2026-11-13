@@ -171,6 +171,8 @@ export function PlayerProvider({ children }) {
   const pauseBy = useRef('')           // who asked for the next pause: 'you', 'lock screen', or 'switch' (changing the source)
   const closing = useRef(false)        // the app is being closed normally (not stopped by the phone)
   const lastSave = useRef(0)
+  const loadFails = useRef({ id: null, tries: 0 }) // failed attempts to load the current song
+  const skipStreak = useRef(0)         // songs skipped in a row because they would not load
   const qkeySeq = useRef(0)            // numbers songs you queue, so the same song can be queued twice
   const [toast, setToast] = useState('')
   const toastTimer = useRef(null)
@@ -335,6 +337,7 @@ export function PlayerProvider({ children }) {
         setSessionState('paused')
         setNotice(e?.name === 'NotAllowedError' ? 'Your phone paused the music. Tap Play to continue.' : 'Could not start the next song. Tap Play to continue.')
       }
+      if (!fromMemory && (e?.name === 'NotSupportedError' || e?.name === 'AbortError')) return // load failure: retried by the error handler
       if (fromMemory && e?.name !== 'AbortError') { // second try: stream the song instead of the in-memory copy
         dropBlob(s.id)
         audio.src = urlOf(s)
@@ -477,6 +480,49 @@ export function PlayerProvider({ children }) {
   const clearQueued = () => {
     const { queue: q, index: i } = live.current
     setQ([...q.slice(0, i + 1), ...q.slice(queuedEnd(q, i))], i)
+  }
+
+  // ---------- A song that will not load ----------
+  // Ask again a few times (each time with a fresh link). If it still fails, skip to the next song instead of
+  // stopping the music; if several songs in a row fail, the connection is down, so stop and say so.
+  const RETRY_WAIT = [0, 3000, 8000]
+  const retryLoad = (why) => {
+    const s = live.current.queue[live.current.index]
+    if (!s?.src) return
+    const f = loadFails.current
+    if (f.id !== s.id) { f.id = s.id; f.tries = 0 }
+    f.tries += 1
+    const at = audio.readyState > 0 ? audio.currentTime : (resumeAt.current ?? 0)
+    if (f.tries <= RETRY_WAIT.length) {
+      log(`could not load "${s.title}" (${why}), trying again`, `attempt ${f.tries + 1} of ${RETRY_WAIT.length + 1}`)
+      setBuffering(true)
+      setTimeout(() => {
+        if (live.current.queue[live.current.index]?.id !== s.id) return // you moved on meanwhile
+        resumeAt.current = at > 0 ? at : null
+        pauseBy.current = 'switch'
+        dropBlob(s.id)
+        const url = urlOf(s)
+        audio.src = `${url}${url.includes('?') ? '&' : '?'}try=${f.tries}` // a fresh request, not a cached failure
+        audio.play().catch((e) => { if (e?.name === 'NotAllowedError') giveUp(s, e) })
+      }, RETRY_WAIT[f.tries - 1])
+      return
+    }
+    f.tries = 0
+    const { queue: q, index: i, repeat: r } = live.current
+    const more = q.length > 1 && (i + 1 < q.length || r === 'all')
+    if (more && skipStreak.current < 2) {
+      skipStreak.current += 1
+      log(`SKIPPED "${s.title}"`, 'it would not load after several tries (a damaged file, or no connection)')
+      say(`Skipped “${s.title}”: it could not be loaded`)
+      next(true)
+    } else giveUp(s)
+  }
+  const giveUp = (s, e) => {
+    log('stopped', e ? `the phone refused to play (${e.name})` : 'songs would not load; the connection may be down')
+    skipStreak.current = 0
+    pendingPlay.current = true // start again as soon as you open the app or press Play
+    setBuffering(false); setPlaying(false); setSessionState('paused')
+    setNotice(e ? 'Your phone paused the music. Tap Play to continue.' : `Could not load “${s.title}”. Check your connection and tap Play to try again.`)
   }
 
   // ---------- Crossfade ----------
@@ -754,6 +800,7 @@ export function PlayerProvider({ children }) {
         const by = pauseBy.current
         pauseBy.current = ''
         if (by === 'switch') return // only the song changed; "play" follows straight away
+        if (audio.error) return // a load error: being retried (see retryLoad)
         endFade()
         log(by ? `paused by ${by}` : 'PAUSED BY THE PHONE', by ? `at ${fmtTime(audio.currentTime)}` :
           `at ${fmtTime(audio.currentTime)} [${playerState(audio)}] (if not at the start of a song: another app, a call or notification, or headphones / Bluetooth)`)
@@ -764,6 +811,8 @@ export function PlayerProvider({ children }) {
       waiting: () => { setBuffering(true); if (!audio.seeking) log('waiting for the song to load', `at ${fmtTime(audio.currentTime)}`) },
       playing: () => {
         setBuffering(false)
+        skipStreak.current = 0
+        if (loadFails.current.id === live.current.queue[live.current.index]?.id) loadFails.current.tries = 0
         if (audio.currentTime < 1) log('playing', `[${playerState(audio)}] lock screen: ${navigator.mediaSession?.playbackState ?? 'n/a'}`)
       },
       canplay: () => setBuffering(false),
@@ -778,7 +827,7 @@ export function PlayerProvider({ children }) {
           audio.play().catch((e) => { log('the phone refused to play', e?.name || 'error'); pendingPlay.current = true })
           return
         }
-        if (src) setNotice('This file could not be played. Check the format and try again.')
+        if (src) retryLoad(`error ${audio.error?.code ?? '?'}`)
       },
     }
     Object.entries(on).forEach(([e, f]) => audio.addEventListener(e, f))
@@ -820,7 +869,10 @@ export function PlayerProvider({ children }) {
       if (!el.getAttribute('src') || el.paused || el.ended) { frozen = 0; lastTime = el.currentTime; return }
       frozen = el.currentTime === lastTime && el.readyState < 3 ? frozen + 1 : 0
       lastTime = el.currentTime
-      if (frozen === 2) {
+      if (frozen === 2 && el.readyState === 0) {
+        frozen = 0
+        retryLoad('nothing arrived') // not a single byte yet: ask again with a fresh link
+      } else if (frozen === 2) {
         // Gentle first: ask for the same spot again. Unlike a reload, this never stops the music.
         log('song stuck (weak signal?), asking again', `at ${fmtTime(el.currentTime)}`)
         try { el.currentTime = el.currentTime } catch {}
