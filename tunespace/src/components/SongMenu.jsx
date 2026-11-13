@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { MoreHorizontal, Check, Plus, Pencil, Trash2 } from 'lucide-react'
+import { MoreHorizontal, Check, Plus, Pencil, Trash2, ListStart, ListEnd } from 'lucide-react'
 
-// The "..." menu next to a song: edit details and picture, add to a playlist, delete.
+// The "..." menu next to a song: play next / add to queue, edit details and picture, add to a playlist, delete.
 export default function SongMenu({ song, ctx }) {
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
@@ -24,6 +24,9 @@ export default function SongMenu({ song, ctx }) {
       </button>
       {open && (
         <div role="menu" className="absolute right-0 top-full z-30 mt-1 w-64 max-h-80 overflow-y-auto rounded-lg border border-line bg-raised p-1 shadow-xl">
+          <button onClick={() => { ctx.playNext(song); setOpen(false) }} className={item}><ListStart size={16} /> Play next</button>
+          <button onClick={() => { ctx.addToQueue(song); setOpen(false) }} className={item}><ListEnd size={16} /> Add to queue</button>
+          <div className="my-1 border-t border-line" />
           <button onClick={() => { ctx.setEditing(song); setOpen(false) }} className={item}><Pencil size={16} /> Edit details and picture</button>
           <button onClick={() => { setOpen(false); window.confirm(`Delete "${song.title}" permanently?`) && ctx.deleteSong(song.id) }} className={item}><Trash2 size={16} /> Delete song</button>
           <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-mute">Add to playlist</p>

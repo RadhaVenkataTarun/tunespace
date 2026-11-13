@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut } from 'lucide-react'
+import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd } from 'lucide-react'
 import { groupBy } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth } from './api'
@@ -235,6 +235,7 @@ export function PlaylistDetail({ ctx }) {
           <p className="mt-1 text-mute">{list.length} songs</p>
           <div className="mt-4 flex flex-wrap gap-2">
             <button disabled={!list.length} onClick={() => ctx.play(list[0], list)} className={`${pill} disabled:opacity-50`}><Play size={18} fill="currentColor" /> Play all</button>
+            <button disabled={!list.length} onClick={() => ctx.addToQueue(list)} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold disabled:opacity-50"><ListEnd size={16} /> Add to queue</button>
             <button onClick={() => { setName(p.name); setEditing(true) }} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold"><Pencil size={16} /> Rename</button>
             <button onClick={remove} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold"><Trash2 size={16} /> Delete</button>
           </div>

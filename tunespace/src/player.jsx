@@ -120,6 +120,14 @@ export function PlayerProvider({ children }) {
   const pauseBy = useRef('')           // who asked for the next pause: 'you', 'lock screen', or 'switch' (changing the source)
   const closing = useRef(false)        // the app is being closed normally (not stopped by the phone)
   const lastSave = useRef(0)
+  const qkeySeq = useRef(0)            // numbers songs you queue, so the same song can be queued twice
+  const [toast, setToast] = useState('')
+  const toastTimer = useRef(null)
+  const say = (msg) => { setToast(msg); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(''), 2500) }
+  // A song you added with "Play next" / "Add to queue". These sit right after the current song,
+  // play before the rest of the list, and leave the queue once they have played.
+  const mark = (s) => ({ ...s, queued: true, qkey: ++qkeySeq.current })
+  const queuedEnd = (q, i) => { let j = i + 1; while (j < q.length && q[j].queued) j++; return j } // first index after your queued songs
 
   const upcoming = (n) => {
     const { queue: q, index: i, repeat: r } = live.current
@@ -193,7 +201,8 @@ export function PlayerProvider({ children }) {
       const { queue: q, index: i, repeat: r } = live.current
       if (!q.length) return
       localStorage.setItem(SAVE_KEY, JSON.stringify({
-        queue: q.map((s) => s.id), base: base.current.map((s) => s.id), index: i, currentId: q[i]?.id,
+        queue: q.map((s) => s.id), queued: q.flatMap((s, k) => (s.queued ? [k] : [])),
+        base: base.current.map((s) => s.id), index: i, currentId: q[i]?.id,
         time: audio.currentTime || 0, shuffle: shuffleRef.current, repeat: r, volume: volumeRef.current,
         playing: !audio.paused || pendingPlay.current, closed: closing.current, at: Date.now(),
       }))
@@ -203,9 +212,15 @@ export function PlayerProvider({ children }) {
     const saved = readSaved()
     if (!saved || live.current.queue.length) return
     const byId = new Map(all.map((s) => [s.id, s]))
-    const q = (saved.queue || []).map((id) => byId.get(id)).filter(Boolean)
+    const mine = new Set(saved.queued || [])
+    const q = [], pos = new Map() // pos: saved position -> new position
+    ;(saved.queue || []).forEach((id, k) => {
+      const song = byId.get(id)
+      if (song) { pos.set(k, q.length); q.push(mine.has(k) ? mark(song) : song) }
+    })
     if (!q.length) return
-    let i = q.findIndex((s) => s.id === saved.currentId)
+    let i = pos.has(saved.index) && q[pos.get(saved.index)].id === saved.currentId
+      ? pos.get(saved.index) : q.findIndex((s) => s.id === saved.currentId)
     if (i < 0) i = 0
     const b = (saved.base || []).map((id) => byId.get(id)).filter(Boolean)
     base.current = b.length ? b : q
@@ -294,15 +309,27 @@ export function PlayerProvider({ children }) {
     const cur = live.current.queue[live.current.index]
     if (cur && cur.id === s.id && cur.src) return toggle()
     base.current = list
-    const q = shuffle ? [s, ...shuffled(list.filter((x) => x.id !== s.id))] : list
-    start(q, q.findIndex((x) => x.id === s.id))
+    // Songs you queued and have not heard yet stay queued, right after the new song.
+    const { queue: oq, index: oi } = live.current
+    const pending = oq.slice(oi + 1, queuedEnd(oq, oi)).filter((x) => x.id !== s.id)
+    let q, i
+    if (shuffle) { q = [s, ...pending, ...shuffled(list.filter((x) => x.id !== s.id))]; i = 0 }
+    else {
+      i = Math.max(0, list.findIndex((x) => x.id === s.id))
+      q = [...list.slice(0, i + 1), ...pending, ...list.slice(i + 1)]
+    }
+    start(q, i)
   }
 
   const next = (auto = false) => {
-    const { queue: q, index: i, repeat: r } = live.current
+    let { queue: q, index: i } = live.current
+    const r = live.current.repeat
     if (!q.length) return
-    if (i + 1 < q.length) return start(q, i + 1, auto)
-    if (r === 'all' || !auto) return start(q, 0, auto) // Next button wraps to the first song
+    if (i + 1 < q.length || r === 'all' || !auto) {
+      if (q[i]?.queued && q.length > 1) { q = q.filter((_, k) => k !== i); i -= 1 } // you queued it, it has played: done
+      if (i + 1 < q.length) return start(q, i + 1, auto)
+      return start(q, 0, auto) // Next button (or repeat all) wraps to the first song
+    }
     audio.pause() // a song finishing on its own stops at the end of the queue
     audio.currentTime = 0
     setPlaying(false); setSessionState('paused'); saveNow()
@@ -323,10 +350,17 @@ export function PlayerProvider({ children }) {
     setShuffle(on)
     const cur = live.current.queue[live.current.index]
     if (!cur) return
-    const q = on ? [cur, ...shuffled(live.current.queue.filter((x) => x.id !== cur.id))] : base.current
-    const i = Math.max(0, q.findIndex((x) => x.id === cur.id))
-    live.current = { ...live.current, queue: q, index: i }
-    setQueue(q); setIndex(i)
+    const { queue: oq, index: oi } = live.current
+    const pending = oq.slice(oi + 1, queuedEnd(oq, oi))
+    const rest = base.current.filter((x) => x.id !== cur.id)
+    let q, i
+    if (on) { q = [cur, ...pending, ...shuffled(rest)]; i = 0 }
+    else {
+      const k = base.current.findIndex((x) => x.id === cur.id)
+      q = k < 0 ? [cur, ...pending, ...rest] : [...base.current.slice(0, k), cur, ...pending, ...base.current.slice(k + 1)]
+      i = Math.max(0, k)
+    }
+    setQ(q, i)
   }
 
   const cycleRepeat = () => setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))
@@ -335,15 +369,50 @@ export function PlayerProvider({ children }) {
     const { queue: q, index: cur } = live.current
     if (i === cur) return
     const nq = q.filter((_, k) => k !== i)
-    const ni = i < cur ? cur - 1 : cur
-    live.current = { ...live.current, queue: nq, index: ni }
-    setQueue(nq); setIndex(ni)
+    setQ(nq, i < cur ? cur - 1 : cur)
   }
   const clearUpcoming = () => {
     const { queue: q, index: cur } = live.current
-    const nq = q.slice(0, cur + 1)
-    live.current = { ...live.current, queue: nq }
-    setQueue(nq)
+    setQ(q.slice(0, cur + 1), cur)
+  }
+
+  // Replace the queue and make sure the right songs are loaded ahead (important with the screen locked).
+  const setQ = (nq, ni) => {
+    live.current = { ...live.current, queue: nq, index: ni }
+    setQueue(nq); setIndex(ni)
+    trimBlobs(); ensureAhead()
+  }
+
+  // "Play next" (first = true) or "Add to queue" for one song or a whole list, in that order.
+  const enqueue = (items, first = false) => {
+    const list = (Array.isArray(items) ? items : [items]).filter((s) => s?.src)
+    if (!list.length) return
+    const { queue: q, index: i } = live.current
+    const n = list.length === 1 ? `“${list[0].title}”` : `${list.length} songs`
+    if (!q.length || !q[i]?.src) { // nothing loaded yet: just play them in this order
+      base.current = list
+      start(list, 0)
+      return say(`Playing ${n}`)
+    }
+    const at = first ? i + 1 : queuedEnd(q, i)
+    setQ([...q.slice(0, at), ...list.map(mark), ...q.slice(at)], i)
+    say(first ? `${n} will play next` : `Added ${n} to the queue`)
+  }
+  const playNext = (items) => enqueue(items, true)
+  const addToQueue = (items) => enqueue(items, false)
+
+  // Move one of your queued songs up (-1) or down (+1) among your queued songs.
+  const moveQueued = (k, dir) => {
+    const { queue: q, index: i } = live.current
+    const j = k + dir
+    if (k <= i || j <= i || !q[k]?.queued || !q[j]?.queued) return
+    const nq = [...q]
+    ;[nq[k], nq[j]] = [nq[j], nq[k]]
+    setQ(nq, i)
+  }
+  const clearQueued = () => {
+    const { queue: q, index: i } = live.current
+    setQ([...q.slice(0, i + 1), ...q.slice(queuedEnd(q, i))], i)
   }
   const toggleFav = (id) => {
     if (!id) return
@@ -411,8 +480,11 @@ export function PlayerProvider({ children }) {
       live.current = { ...live.current, queue: [], index: 0 }
       setQueue([]); setIndex(0)
     } else {
-      const i = live.current.queue.findIndex((s) => s.id === id)
-      if (i >= 0) removeAt(i)
+      const { queue: q, index: ci } = live.current
+      if (q.some((s) => s.id === id)) {
+        const before = q.slice(0, ci).filter((s) => s.id === id).length
+        setQ(q.filter((s, k) => k === ci || s.id !== id), ci - before)
+      }
     }
     base.current = base.current.filter((s) => s.id !== id)
     setSongs((p) => p.filter((s) => s.id !== id))
@@ -426,9 +498,10 @@ export function PlayerProvider({ children }) {
     const list = (await api.get('/songs')).map(fromApi)
     const byId = new Map(list.map((s) => [s.id, s]))
     const upd = (s) => byId.get(s.id) ?? s
+    const updQ = (s) => (byId.has(s.id) ? { ...byId.get(s.id), queued: s.queued, qkey: s.qkey } : s)
     setSongs(list)
-    live.current = { ...live.current, queue: live.current.queue.map(upd) }
-    setQueue((q) => q.map(upd)); setRecent((r) => r.map(upd))
+    live.current = { ...live.current, queue: live.current.queue.map(updQ) }
+    setQueue((q) => q.map(updQ)); setRecent((r) => r.map(upd))
     base.current = base.current.map(upd)
   }
   const saveSong = async (id, fields, coverBlob, wholeAlbum) => {
@@ -621,6 +694,7 @@ export function PlayerProvider({ children }) {
   const value = {
     songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
+    playNext, addToQueue, moveQueued, clearQueued, toast,
     toggleFav, addFiles, setNotice, setQueueOpen,
   }
   return <PlayerCtx.Provider value={value}>{children}</PlayerCtx.Provider>

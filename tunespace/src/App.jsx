@@ -44,6 +44,9 @@ export default function App() {
           {ctx.notice} <span className="text-mute">(tap to dismiss)</span>
         </button>
       )}
+      {ctx.toast && (
+        <p role="status" className="pointer-events-none fixed z-50 bottom-56 md:bottom-28 left-1/2 -translate-x-1/2 max-w-[90vw] truncate rounded-full bg-ink px-4 py-2 text-sm font-semibold text-bg shadow-lg">{ctx.toast}</p>
+      )}
       {ctx.queueOpen && <QueuePanel ctx={ctx} />}
       {ctx.editing && <EditSong key={ctx.editing.id} ctx={ctx} />}
       {ctx.nowOpen && <NowPlaying ctx={ctx} />}
