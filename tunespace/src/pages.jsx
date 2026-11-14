@@ -104,7 +104,7 @@ export function MyLibrary({ ctx }) {
         <Search size={18} className="text-mute" />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search songs, artists, albums" className="w-full bg-transparent outline-none placeholder:text-mute" />
       </label>
-      <label className="mb-4 flex items-center gap-2 text-sm">
+      <label className="mb-4 flex flex-wrap items-center gap-2 text-sm">
         <span className="text-mute">Sort by</span>
         <select value={sort} onChange={(e) => changeSort(e.target.value)} disabled={searching} className="rounded-lg bg-raised px-3 py-2 font-semibold disabled:opacity-50">
           {Object.entries(SORTS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
@@ -463,6 +463,16 @@ function IntroSetting() {
   )
 }
 
+// One setting: its name (and a short hint) on top, a full-width choice box below. Fits any phone screen.
+const Choice = ({ label, hint, children }) => (
+  <label className="mt-4 block text-sm">
+    <span className="block font-semibold text-ink">{label}</span>
+    {hint && <span className="mt-0.5 block text-mute">{hint}</span>}
+    <span className="mt-2 block">{children}</span>
+  </label>
+)
+const selectCls = 'w-full rounded-lg border border-line bg-raised px-3 py-2.5 text-base disabled:opacity-50'
+
 function CrossfadeSetting() {
   const [secs, setSecs] = useState(() => { try { return Number(localStorage.getItem(CROSSFADE_KEY)) || 0 } catch { return 0 } })
   const change = (v) => { setSecs(v); try { localStorage.setItem(CROSSFADE_KEY, String(v)) } catch {} }
@@ -470,13 +480,12 @@ function CrossfadeSetting() {
   return (
     <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
       <p className="font-bold">Crossfade</p>
-      <label className="mt-2 flex items-center justify-between gap-4 text-sm">
-        <span className="text-mute">Blend the end of each song into the next one</span>
-        <select value={secs} onChange={(e) => change(Number(e.target.value))} disabled={!works} className="rounded-lg bg-raised px-3 py-2 disabled:opacity-50">
+      <Choice label="Blend the end of each song into the next one">
+        <select value={secs} onChange={(e) => change(Number(e.target.value))} disabled={!works} className={selectCls}>
           <option value={0}>Off</option>
           {[2, 4, 6, 8, 10, 12].map((n) => <option key={n} value={n}>{n} seconds</option>)}
         </select>
-      </label>
+      </Choice>
       {!works && <p className="mt-2 text-sm text-mute">Not available on iPhone and iPad: Apple does not let web apps change the volume, which a crossfade needs.</p>}
       {works && secs > 0 && <p className="mt-2 text-sm text-mute">Songs blend when one follows another by itself. Pressing Next, repeating one song, or a sleep timer about to stop the music skips the blend.</p>}
     </section>
@@ -520,6 +529,8 @@ function FastSwitchSetting({ ctx }) {
   const changeMode = (v) => { setMode(v); try { localStorage.setItem(PLAYMODE_KEY, v) } catch {} }
   const [keep, setKeep] = useState(() => { try { return localStorage.getItem(KEEPALIVE_KEY) !== 'off' } catch { return true } })
   const changeKeep = (on) => { setKeep(on); try { localStorage.setItem(KEEPALIVE_KEY, on ? 'on' : 'off') } catch {} }
+  const [ahead, setAhead] = useState(() => { try { return localStorage.getItem('tunespace_ahead') || '2' } catch { return '2' } })
+  const changeAhead = (v) => { setAhead(v); try { localStorage.setItem('tunespace_ahead', v) } catch {} }
   return (
     <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
       <p className="font-bold">Playing with the screen off</p>
@@ -529,25 +540,24 @@ function FastSwitchSetting({ ctx }) {
           <input type="checkbox" checked={keep} onChange={(e) => changeKeep(e.target.checked)} className="mt-1 h-5 w-5 shrink-0 accent-accent" />
         </label>
       )}
-      <label className="mt-2 flex items-center justify-between gap-4 text-sm">
-        <span className="text-mute">How songs are played</span>
-        <select value={mode} onChange={(e) => changeMode(e.target.value)} className="rounded-lg bg-raised px-3 py-2">
+      <Choice label="How songs are played">
+        <select value={mode} onChange={(e) => changeMode(e.target.value)} className={selectCls}>
           <option value="memory">Load ahead (instant start)</option>
-          <option value="stream">Stream each song (most compatible)</option>
+          <option value="stream">Stream each song</option>
         </select>
-      </label>
+      </Choice>
       <p className="mt-2 text-sm text-mute">
         {mode === 'stream'
-          ? 'Every song streams from the internet. Each new song may take a moment to start, but phones that hide the lock-screen player after the first song usually keep it this way.'
-          : 'The next songs are downloaded ahead, so each one starts at once. If the lock-screen player disappears after the first song and the music then stops, choose “Stream each song”.'}
+          ? 'Every song streams from the internet when it starts, so each new song may take a moment to begin.'
+          : 'The next songs are downloaded while the current one plays, so each one starts at once.'}
       </p>
-      {mode === 'stream' ? null : <>
-      <label className="mt-4 flex items-center justify-between gap-4 text-sm">
-        <span className="text-mute">Songs to load ahead (more is safer with the screen off, but uses more data)</span>
-        <select defaultValue={(() => { try { return localStorage.getItem('tunespace_ahead') || '2' } catch { return '2' } })()} onChange={(e) => { try { localStorage.setItem('tunespace_ahead', e.target.value) } catch {} }} className="rounded-lg bg-raised px-3 py-2">
-          {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+      <Choice label="Songs to load ahead"
+        hint={mode === 'stream' ? 'Only used with “Load ahead”.' : 'Fewer uses less mobile data and less of your daily Backblaze download allowance (songs you skip were loaded for nothing).'}>
+        <select value={ahead} disabled={mode === 'stream'} onChange={(e) => changeAhead(e.target.value)} className={selectCls}>
+          {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} {n === 1 ? 'song' : 'songs'}{n === 1 ? ' (saves data)' : n === 2 ? ' (recommended)' : ''}</option>)}
         </select>
-      </label>
+      </Choice>
+      {mode === 'stream' ? null : <>
       {s === 'ok' && <p className="mt-2 text-sm text-mute">Working. The next song is loaded in advance, so it starts at once, even with the screen off.</p>}
       {s === 'unknown' && <p className="mt-2 text-sm text-mute">Not tested yet. Play a song for a few seconds and come back to see the result.</p>}
       {s === 'blocked' && (
