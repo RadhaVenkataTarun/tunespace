@@ -15,8 +15,13 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   </head>
-  <body>
-    <div id="root"></div>
+  <body style="margin:0;background:#121214;color:#f4f4f6;font-family:Manrope,system-ui,sans-serif">
+    <!-- Replaced by the app as soon as it starts. Only appears if the app's files could not load (for example offline
+         right after an update), so the screen is never just blank. -->
+    <div id="root"><p style="max-width:22rem;margin:30vh auto 0;padding:0 1.5rem;text-align:center;line-height:1.5;opacity:0;animation:tsShow .3s 4s forwards">
+      TuneSpace could not start.<br><span style="color:#a1a1aa">If you are offline, connect to the internet once and open the app again; after that it also opens offline.</span>
+    </p></div>
+    <style>@keyframes tsShow { to { opacity: 1 } }</style>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
