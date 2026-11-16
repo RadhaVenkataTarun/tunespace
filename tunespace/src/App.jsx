@@ -38,7 +38,21 @@ export default function App() {
         </Routes>
       </main>
       </div>
-      {offline && <p role="status" className="fixed z-50 bottom-52 md:bottom-28 inset-x-4 md:left-72 rounded-lg bg-raised border border-line px-4 py-2 text-sm text-center">You are offline. Songs need an internet connection to play.</p>}
+      {(offline || (!ctx.online && ctx.songs.length > 0)) && (
+        <div role="status" className="fixed z-40 bottom-[calc(8.6rem+env(safe-area-inset-bottom))] md:bottom-28 inset-x-4 md:left-72 md:right-auto md:max-w-md flex items-center justify-between gap-3 rounded-lg bg-raised border border-line px-4 py-2 text-sm shadow-lg">
+          <span><b>Offline.</b> <span className="text-mute">Songs on this phone can play; changes are sent when you are back online.</span></span>
+          <button onClick={() => ctx.reconnect()} className="shrink-0 font-semibold text-accent">Try again</button>
+        </div>
+      )}
+      {ctx.dl && (
+        <div role="status" className="fixed z-40 top-4 inset-x-4 md:left-72 md:right-auto md:w-96 rounded-lg bg-raised border border-line px-4 py-3 text-sm shadow-lg">
+          <div className="flex items-center justify-between gap-3">
+            <span>Downloading {Math.min(ctx.dl.done + 1, ctx.dl.total)} of {ctx.dl.total}… <span className="text-mute">keep the app open</span></span>
+            <button onClick={ctx.stopDownloads} className="shrink-0 font-semibold text-accent">Stop</button>
+          </div>
+          <div className="mt-2 h-1.5 rounded-full bg-line"><div className="h-1.5 rounded-full bg-accent transition-all" style={{ width: `${(ctx.dl.done / ctx.dl.total) * 100}%` }} /></div>
+        </div>
+      )}
       {ctx.notice && (
         <button onClick={() => ctx.setNotice('')} role="status" className="fixed z-50 top-4 inset-x-4 md:left-72 rounded-lg bg-raised border border-line px-4 py-3 text-left text-sm shadow-lg">
           {ctx.notice} <span className="text-mute">(tap to dismiss)</span>

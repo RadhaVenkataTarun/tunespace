@@ -6,6 +6,7 @@ import AuthScreen from './components/AuthScreen'
 import Splash from './components/Splash'
 import { PlayerProvider } from './player'
 import { API_ORIGIN, api, getAuth, hasAuth, saveAuth, setLogoutHandler } from './api'
+import { hasLibrary } from './offline'
 import './index.css'
 
 // A hosted copy built without VITE_API_ORIGIN would try to talk to the visitor's own computer.
@@ -27,7 +28,9 @@ function Gate() {
       saveAuth({ ...getAuth(), media_token })
       setState('ready')
     } catch (e) {
-      setState(e.message === 'server not reachable' ? 'offline' : 'login')
+      if (e.message !== 'server not reachable') return setState('login')
+      // No connection, but you were logged in on this phone and your library is saved here: open it offline.
+      setState(hasAuth() && hasLibrary() ? 'ready' : 'offline')
     }
   }, [])
 
@@ -48,7 +51,7 @@ function Gate() {
       <main className="min-h-dvh grid place-items-center p-6 text-center">
         <div className="max-w-sm">
           <h1 className="text-2xl font-extrabold">Cannot reach the server</h1>
-          <p className="mt-2 text-mute">Start the backend (uvicorn) and try again. On a free host the first start can take about a minute.</p>
+          <p className="mt-2 text-mute">Check your internet connection and try again. On a free host the first start can take about a minute. (Once you have used the app online on this phone, it also opens without internet.)</p>
           {misbuilt && <p className="mt-3 text-sm text-red-300">This copy of the app was built without its server address. In Render, set VITE_API_ORIGIN on the static site and deploy again.</p>}
           <button onClick={check} className="mt-5 rounded-full bg-accent text-bg px-6 py-2.5 font-bold">Try again</button>
         </div>

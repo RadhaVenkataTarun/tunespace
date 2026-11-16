@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { MoreHorizontal, Check, Plus, Pencil, Trash2, ListStart, ListEnd, X } from 'lucide-react'
+import { MoreHorizontal, Check, Plus, Pencil, Trash2, ListStart, ListEnd, X, ArrowDownCircle, CircleSlash } from 'lucide-react'
 import Cover from './Cover'
 
 // Phones get a panel that slides up from the bottom (always fully visible);
@@ -38,6 +38,9 @@ export default function SongMenu({ song, ctx }) {
     <>
       <button onClick={done(() => ctx.playNext(song))} className={item}><ListStart size={icon} /> Play next</button>
       <button onClick={done(() => ctx.addToQueue(song))} className={item}><ListEnd size={icon} /> Add to queue</button>
+      {ctx.download && (ctx.pinned?.has(song.id)
+        ? <button onClick={done(() => ctx.removeDownload(song))} className={item}><CircleSlash size={icon} /> Remove download</button>
+        : <button onClick={done(() => ctx.download(song))} className={item}><ArrowDownCircle size={icon} /> Download (play without internet)</button>)}
       <div className="my-1 border-t border-line" />
       <button onClick={done(() => ctx.setEditing(song))} className={item}><Pencil size={icon} /> Edit details and picture</button>
       <button onClick={done(() => window.confirm(`Delete "${song.title}" permanently?`) && ctx.deleteSong(song.id))} className={item}><Trash2 size={icon} /> Delete song</button>

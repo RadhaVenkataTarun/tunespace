@@ -7,18 +7,25 @@ const songs = ['A', 'B', 'C', 'D', 'E', 'F'].map((t, i) => ({
   id: i + 1, title: t, artist: 'x', album: 'al', genre: '', duration: 100, audio_url: `/api/songs/${i + 1}/audio`,
   cover_url: null, storage: 'b2', plays: 0,
 }))
-const server = vi.hoisted(() => ({ dup: null, playlists: [], calls: [] }))
-vi.mock('./api', () => ({
-  API_ORIGIN: 'http://api', mediaUrl: (u) => u + '?mt=1', getAuth: () => ({ token: 't' }), saveAuth: () => {},
-  api: {
+const server = vi.hoisted(() => ({ dup: null, playlists: [], calls: [], offline: false }))
+vi.mock('./api', () => {
+  const down = () => { if (server.offline) throw new Error('server not reachable') }
+  const api = {
     get: async (p) => { server.calls.push(['get', p]); return p === '/songs' ? songs : p === '/playlists' ? server.playlists : p.startsWith('/songs/duplicate-check') ? { duplicate: server.dup } : p === '/storage' ? null : [] },
-    post: async (p) => { server.calls.push(['post', p]); return {} },
-    put: async (p) => { server.calls.push(['put', p]); return {} },
+    post: async (p) => { server.calls.push(['post', p]); return p === '/auth/media-token' ? { media_token: 'm2' } : {} },
+    put: async (p) => {
+      server.calls.push(['put', p])
+      const m = p.match(/^\/playlists\/(\d+)\/songs\/(\d+)$/)
+      if (m) { const pl = server.playlists.find((x) => x.id === +m[1]); if (pl && !pl.song_ids.includes(+m[2])) pl.song_ids.push(+m[2]); return pl }
+      return {}
+    },
     putJson: async (p, body) => { server.calls.push(['putJson', p, body]); return { ...server.playlists[0], song_ids: body.song_ids } },
     del: async () => ({}), patch: async () => ({}), send: async () => ({}),
     upload: async (p) => { server.calls.push(['upload', p]); return {} },
-  },
-}))
+  }
+  for (const k of Object.keys(api)) { const f = api[k]; api[k] = async (...a) => { down(); return f(...a) } }
+  return { API_ORIGIN: 'http://api', mediaUrl: (u) => u + '?mt=1', getAuth: () => ({ token: 't' }), saveAuth: () => {}, api }
+})
 
 // ---- simulated browser ----
 let audios = []
@@ -54,7 +61,7 @@ if (!File.prototype.arrayBuffer) File.prototype.arrayBuffer = function () { retu
 
 const { PlayerProvider, usePlayer, CROSSFADE_KEY, PLAYMODE_KEY, KEEPALIVE_KEY, readLog } = await import('./player')
 const { installFakeCaches, removeFakeCaches } = await import('./fakeCaches')
-const { isCached, cacheUsage } = await import('./songCache')
+const { isCached, cacheUsage, resetMemory } = await import('./songCache')
 let ctx
 const Grab = () => { ctx = usePlayer(); return null }
 const main = () => audios[0]
@@ -69,9 +76,9 @@ const logText = () => readLog().join('\n')
 
 afterEach(() => { cleanup(); vi.useRealTimers(); removeFakeCaches() })
 beforeEach(async () => {
-  localStorage.clear(); audios = []; hidden = false; failing = () => false
+  localStorage.clear(); resetMemory(); audios = []; hidden = false; failing = () => false
   ua = 'Mozilla/5.0 (Linux; Android 10; K) Chrome/157 Mobile'
-  server.dup = null; server.calls = []; server.playlists = []
+  server.dup = null; server.calls = []; server.playlists = []; server.offline = false
   globalThis.fetch.mockClear()
   render(<PlayerProvider><Grab /></PlayerProvider>)
   await wait(30)
@@ -286,5 +293,101 @@ describe('songs kept on the phone', () => {
     expect(isCached(1)).toBe(true)
     await act(async () => { await ctx.deleteSong(1) })
     expect(isCached(1)).toBe(false)
+  })
+})
+
+describe('offline', () => {
+  const songFetches = () => globalThis.fetch.mock.calls.filter((c) => String(c[0]).includes('/audio')).map((c) => String(c[0]))
+  beforeEach(() => {
+    installFakeCaches()
+    globalThis.fetch = vi.fn(async (u) => {
+      if (server.offline) throw new TypeError('Failed to fetch')
+      return { ok: true, blob: async () => new Blob([String(u)], { type: 'audio/mpeg' }) }
+    })
+  })
+  // Use the app online once (that saves the library on the phone), keep some songs, then open it with no connection.
+  const openOffline = async (keepIds) => {
+    server.playlists = [{ id: 7, name: 'Trip', song_ids: [1, 2, 3, 4] }]
+    cleanup(); audios = []
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(30)
+    await act(async () => { ctx.download(ctx.songs.filter((s) => keepIds.includes(s.id))) }); await wait(100)
+    await wait(900) // the library copy is saved shortly after loading
+    cleanup(); audios = []; server.offline = true; globalThis.fetch.mockClear()
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(50)
+  }
+
+  it('opens with the library saved on the phone; only songs on the phone can play', async () => {
+    await openOffline([2, 4])
+    expect(ctx.online).toBe(false)
+    expect(ctx.songs.map((s) => s.title)).toEqual(['A', 'B', 'C', 'D', 'E', 'F'])
+    expect([...ctx.kept].sort()).toEqual([2, 4])
+    expect(ctx.playlists[0].name).toBe('Trip')
+    await act(async () => { ctx.play(S('A'), ctx.songs) })
+    expect(ctx.playing).toBe(false); expect(ctx.toast).toMatch(/not on this phone/)
+    await act(async () => { ctx.play(S('B'), ctx.songs) }); await wait(20)
+    expect(ctx.current.title).toBe('B'); expect(main().getAttribute('src')).toMatch(/^blob:/)
+    expect(songFetches()).toHaveLength(0) // nothing from the internet
+  })
+
+  it('when a song ends, it goes on with the next song that is on the phone', async () => {
+    await openOffline([2, 4])
+    await act(async () => { ctx.play(S('B'), ctx.songs) }); await wait(20)
+    await finish(); await wait(20)
+    expect(ctx.current.title).toBe('D') // C is not on the phone: skipped
+    await finish(); await wait(20)
+    expect(ctx.playing).toBe(false) // E and F are not on the phone either: the music stops after D
+  })
+
+  it('a queue made online skips songs that are not on the phone, and stops when none are left', async () => {
+    server.playlists = []
+    cleanup(); audios = []
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(30)
+    await act(async () => { ctx.download([S('C')]) }); await wait(100)
+    await act(async () => { ctx.play(S('A'), ctx.songs) }); await wait(20)
+    server.offline = true
+    await act(async () => { ctx.toggleFav(1) }) // the app notices the connection is gone
+    await finish(); await wait(20)
+    expect(ctx.current.title).toBe('C') // B skipped
+    await finish(); await wait(20)
+    expect(ctx.playing).toBe(false)
+    expect(ctx.notice).toMatch(/none of the next songs are on this phone/)
+  })
+
+  it('changes made offline wait, and are sent first when back online', async () => {
+    await openOffline([2])
+    await act(async () => { ctx.toggleFav(2) })
+    await act(async () => { ctx.removeFromPlaylist(7, 3) })
+    expect(ctx.favs.has(2)).toBe(true) // shown at once
+    expect(ctx.playlists[0].song_ids).toEqual([1, 2, 4])
+    expect(ctx.notice).toBe('')
+    expect(JSON.parse(localStorage.getItem('tunespace_outbox')).map((x) => x.path)).toEqual(['/favourites/2', '/playlists/7/songs/3'])
+    server.offline = false; server.calls = []
+    await act(async () => { await ctx.reconnect() })
+    expect(ctx.online).toBe(true)
+    const order = server.calls.map(([m, p]) => `${m} ${p}`)
+    expect(order.indexOf('put /favourites/2')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('put /favourites/2')).toBeLessThan(order.indexOf('get /songs')) // sent before reloading
+    expect(JSON.parse(localStorage.getItem('tunespace_outbox'))).toEqual([])
+  })
+
+  it('things that need the server say so offline', async () => {
+    await openOffline([2])
+    await act(async () => { await ctx.createPlaylist('New') })
+    expect(ctx.notice).toMatch(/needs an internet connection/)
+    await act(async () => { await ctx.deleteSong(2) })
+    expect(isCached(2)).toBe(true) // nothing was removed
+  })
+
+  it('downloads stay, and a downloaded playlist downloads songs added to it later', async () => {
+    server.playlists = [{ id: 7, name: 'Trip', song_ids: [1, 2] }]
+    cleanup(); audios = []
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(30)
+    await act(async () => { ctx.downloadList('playlist:7') }); await wait(100)
+    expect([...ctx.pinned].sort()).toEqual([1, 2])
+    expect(ctx.isListDownloaded('playlist:7')).toBe(true)
+    await act(async () => { ctx.addToPlaylist(7, 5) }); await wait(100)
+    expect(ctx.pinned.has(5)).toBe(true)
+    await act(async () => { ctx.removeListDownload('playlist:7') })
+    expect(ctx.pinned.size).toBe(0)
   })
 })

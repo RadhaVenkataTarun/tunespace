@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check } from 'lucide-react'
+import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check, ArrowDownCircle } from 'lucide-react'
 import { groupBy } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth } from './api'
@@ -48,6 +48,27 @@ const SORT_KEY = 'tunespace_sort'
 const recentlyAdded = (songs, n) => [...songs].sort(SORTS.newest.fn).slice(0, n)
 const mostPlayed = (songs, n) => songs.filter((s) => s.plays > 0).sort(SORTS.plays.fn).slice(0, n)
 
+// "Download" for a whole list: keeps it on this phone, and songs added to it later download automatically.
+function DownloadListButton({ ctx, listKey, list }) {
+  if (!ctx.download || !list.length) return null
+  const on = ctx.isListDownloaded(listKey)
+  const have = list.filter((s) => ctx.pinned.has(s.id)).length
+  if (on) {
+    return (
+      <button onClick={() => window.confirm('Remove these downloads from this phone? (Songs also downloaded in another list stay.)') && ctx.removeListDownload(listKey)}
+        className="inline-flex items-center gap-2 rounded-full border border-accent px-4 py-2.5 font-semibold text-accent">
+        <ArrowDownCircle size={16} /> Downloaded{have < list.length ? ` ${have}/${list.length}` : ''}
+      </button>
+    )
+  }
+  return (
+    <button onClick={() => ctx.downloadList(listKey)} disabled={!ctx.online} title={ctx.online ? 'Keep these songs on this phone' : 'Needs internet'}
+      className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold disabled:opacity-50">
+      <ArrowDownCircle size={16} /> Download
+    </button>
+  )
+}
+
 const Grid = ({ children }) => <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">{children}</div>
 
 export function Home({ ctx }) {
@@ -89,9 +110,11 @@ export function MyLibrary({ ctx }) {
   const [sort, setSort] = useState(() => { try { return SORTS[localStorage.getItem(SORT_KEY)] ? localStorage.getItem(SORT_KEY) : 'newest' } catch { return 'newest' } })
   const changeSort = (v) => { setSort(v); try { localStorage.setItem(SORT_KEY, v) } catch {} }
   const genres = ['All', ...new Set(songs.map((s) => s.genre))]
+  const [phoneOnly, setPhoneOnly] = useState(false)
+  const onPhone = phoneOnly || ctx.online === false
   const searching = q.trim() !== ''
   const matched = searching ? searchLibrary(songs, q).songs : [...songs].sort(SORTS[sort].fn)
-  const list = matched.filter((s) => genre === 'All' || s.genre === genre)
+  const list = matched.filter((s) => (genre === 'All' || s.genre === genre) && (!onPhone || ctx.kept?.has(s.id)))
   return (
     <>
       <Title sub={`${songs.length} songs`}>My Library</Title>
@@ -112,6 +135,12 @@ export function MyLibrary({ ctx }) {
         </select>
         {searching && <span className="text-mute">(best matches first while searching)</span>}
       </label>
+      {ctx.kept && (
+        <label className="mb-4 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={onPhone} disabled={ctx.online === false} onChange={(e) => setPhoneOnly(e.target.checked)} className="h-4 w-4 accent-accent" />
+          <span>Only songs on this phone ({ctx.kept.size}){ctx.online === false && <span className="text-mute"> · you are offline</span>}</span>
+        </label>
+      )}
       <div className="flex gap-2 mb-4 overflow-x-auto">
         {genres.map((g) => (
           <button key={g} onClick={() => setGenre(g)} className={`rounded-full px-4 py-1.5 text-sm font-semibold whitespace-nowrap ${genre === g ? 'bg-accent text-bg' : 'bg-raised text-ink'}`}>{g}</button>
@@ -262,6 +291,7 @@ export function PlaylistDetail({ ctx }) {
           <div className="mt-4 flex flex-wrap gap-2">
             <button disabled={!list.length} onClick={() => ctx.play(list[0], list)} className={`${pill} disabled:opacity-50`}><Play size={18} fill="currentColor" /> Play all</button>
             <button disabled={!list.length} onClick={() => ctx.addToQueue(list)} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold disabled:opacity-50"><ListEnd size={16} /> Add to queue</button>
+            <DownloadListButton ctx={ctx} listKey={`playlist:${p.id}`} list={list} />
             <button disabled={list.length < 2} onClick={() => setOrdering(!ordering)} aria-pressed={ordering} className={`inline-flex items-center gap-2 rounded-full border px-4 py-2.5 font-semibold disabled:opacity-50 ${ordering ? 'border-accent bg-accent text-bg' : 'border-line'}`}>
               {ordering ? <><Check size={16} /> Done</> : <><ArrowUpDown size={16} /> Reorder</>}
             </button>
@@ -289,6 +319,7 @@ export function Favourites({ ctx }) {
   return (
     <>
       <Title sub={`${list.length} songs`}>Favourites</Title>
+      {list.length > 0 && <div className="mb-4"><DownloadListButton ctx={ctx} listKey="favourites" list={list} /></div>}
       {list.length ? <SongList list={list} ctx={ctx} /> : (
         <Empty>No favourites yet. Tap the <Heart size={14} className="inline -mt-1" /> next to any song to add it here.</Empty>
       )}
@@ -488,7 +519,11 @@ function PhoneSongsSetting() {
     refresh()
   }
   const clear = async () => {
-    if (!window.confirm('Remove all songs kept on this phone? They will download again the next time you play them.')) return
+    if (!window.confirm('Remove the songs kept from listening? Your downloads stay.')) return
+    await clearCache({ downloads: false }); refresh()
+  }
+  const clearDownloads = async () => {
+    if (!window.confirm('Remove ALL songs from this phone, including your downloads? They download again when you play them online.')) return
     await clearCache(); refresh()
   }
   const limit = set.mb * 1048576
@@ -520,9 +555,15 @@ function PhoneSongsSetting() {
             {DAY_CHOICES.map((d) => <option key={d} value={d}>{d} days</option>)}
           </select>
         </Choice>
-        <button onClick={clear} disabled={!use.count} className="mt-4 rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-50">Clear now</button>
+        <button onClick={clear} disabled={!use.count} className="mt-4 rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-50">Clear kept songs</button>
         <p className="mt-3 text-xs text-mute">Kept only on this phone, inside the app (not in your gallery or Downloads). Clearing Chrome’s data or removing the app deletes them; a removed song simply downloads again when you play it.</p>
       </>}
+      <div className="mt-5 border-t border-line pt-4">
+        <p className="font-bold">Downloads</p>
+        <p className="mt-1 text-sm text-mute">Songs, playlists and Favourites you chose to download. They play without internet and are never removed automatically. Use “Download” in a song’s ⋯ menu or on a playlist.</p>
+        <p className="mt-2 text-sm"><b className="tabular-nums">{use.pinnedCount}</b> song{use.pinnedCount === 1 ? '' : 's'} · <b className="tabular-nums">{bytes(use.pinnedBytes)}</b></p>
+        <button onClick={clearDownloads} disabled={!use.pinnedCount && !use.count} className="mt-3 rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-50">Remove everything from this phone</button>
+      </div>
     </section>
   )
 }

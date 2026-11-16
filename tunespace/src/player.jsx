@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import { api, API_ORIGIN, mediaUrl } from './api'
-import { isCached, getCached, putCached, touchCached, removeCached, tidyCache, cacheSettings } from './songCache'
+import { api, API_ORIGIN, mediaUrl, getAuth, saveAuth } from './api'
+import { isCached, getCached, putCached, touchCached, removeCached, tidyCache, cacheSettings, onCacheChange, cachedIds, pinnedIds, setPinned, isPinned, putCover, hasCover } from './songCache'
+import { saveLibrary, loadLibrary, queueChange, sendWaiting, isOfflineError, downloadedLists, setListDownloaded } from './offline'
 
 const PlayerCtx = createContext(null)
 export const usePlayer = () => useContext(PlayerCtx)
@@ -174,7 +175,12 @@ export function PlayerProvider({ children }) {
   const [favs, setFavs] = useState(new Set())
   const [notice, setNotice] = useState('')
   const [buffering, setBuffering] = useState(false)
-  const [online, setOnline] = useState(false)
+  const [online, setOnline] = useState(false) // the server can be reached
+  const onlineRef = useRef(false)
+  const loaded = useRef(false) // the library is shown (from the server, or from the copy on this phone)
+  const [kept, setKept] = useState(() => new Set(cachedIds()))       // songs that can play from this phone
+  const [pinned, setPinnedSet] = useState(() => new Set(pinnedIds())) // songs you downloaded
+  const [dl, setDl] = useState(null) // download progress: { done, total, failed }
   const [uploading, setUploading] = useState(null)
   const [playlists, setPlaylists] = useState([])
   const [editing, setEditing] = useState(null)
@@ -371,6 +377,17 @@ export function PlayerProvider({ children }) {
     setQueue(q); setIndex(i)
     const s = q[i]
     if (!s) return
+    if (!onlineRef.current && !isCached(s.id)) { // offline: go on with the next song that is on this phone
+      for (let k = 1; k < q.length; k++) {
+        if (i + k >= q.length && live.current.repeat !== 'all') break
+        const j = (i + k) % q.length
+        if (isCached(q[j].id)) return start(q, j, auto)
+      }
+      audio.pause(); setPlaying(false); setSessionState('paused'); keepAlive(false)
+      log('offline', 'none of the next songs are on this phone')
+      setNotice('You are offline, and none of the next songs are on this phone.')
+      return
+    }
     if (!s.src) {
       audio.pause()
       setNotice('This song has no audio file. Upload it again with “Add songs”.')
@@ -417,7 +434,7 @@ export function PlayerProvider({ children }) {
       } else retry()
     })
     setRecent((r) => [s, ...r.filter((x) => x.id !== s.id)].slice(0, 30))
-    if (s.remote) api.post(`/recent/${s.id}`).catch(() => {})
+    if (s.remote) send('POST', `/recent/${s.id}`).catch(() => {})
   }
 
   const toggle = () => {
@@ -436,6 +453,8 @@ export function PlayerProvider({ children }) {
 
   const play = (s, list = songs) => {
     if (!s) return
+    if (!onlineRef.current && !isCached(s.id)) return say(`“${s.title}” is not on this phone. Connect to the internet to play it.`)
+    if (!onlineRef.current) list = list.filter((x) => x.id === s.id || isCached(x.id))
     const cur = live.current.queue[live.current.index]
     if (cur && cur.id === s.id && cur.src) return toggle()
     base.current = list
@@ -554,6 +573,88 @@ export function PlayerProvider({ children }) {
     setQ([...q.slice(0, i + 1), ...q.slice(queuedEnd(q, i))], i)
   }
 
+  // ---------- Offline: changes wait, the library comes from the phone ----------
+  const markOnline = (on) => { onlineRef.current = on; setOnline(on) }
+  // Sends a change to the server; without a connection it waits on the phone and goes out later.
+  // Resolves to the server's answer, or null when it is waiting.
+  const send = (method, path, body) => {
+    const call = { PUT: api.put, POST: api.post, DELETE: api.del, PUTJSON: api.putJson }[method]
+    return (method === 'PUTJSON' ? call(path, body) : call(path)).catch((e) => {
+      if (!isOfflineError(e)) throw e
+      queueChange(method, path, body)
+      if (onlineRef.current) { markOnline(false); log('offline', 'the server cannot be reached; changes wait on this phone') }
+      return null
+    })
+  }
+  useEffect(() => onCacheChange(() => { setKept(new Set(cachedIds())); setPinnedSet(new Set(pinnedIds())) }), [])
+  // The library copy on the phone is refreshed whenever something changes.
+  useEffect(() => {
+    if (!loaded.current) return
+    const id = setTimeout(() => saveLibrary({ songs, favs: [...favs], recent, playlists }), 800)
+    return () => clearTimeout(id)
+  }, [songs, favs, recent, playlists])
+
+  // ---------- Downloads you ask for (never removed automatically) ----------
+  const saveCover = async (s) => {
+    if (!s?.cover || await hasCover(s.cover)) return
+    try { const r = await fetch(mediaUrl(s.cover)); if (r.ok) await putCover(s.cover, await r.blob()) } catch {}
+  }
+  const dlQueue = useRef([])
+  const dlStats = useRef({ done: 0, total: 0, failed: 0 })
+  const dlRunning = useRef(false)
+  const dlStop = useRef(false)
+  const download = (items, quiet = false) => {
+    const list = (Array.isArray(items) ? items : [items]).filter((s) => s?.remote && s.src && !isPinned(s.id) && !dlQueue.current.some((q) => q.id === s.id))
+    if (!list.length) { if (!quiet) say('Already downloaded'); return }
+    if (!onlineRef.current) { setNotice('Downloading needs an internet connection.'); return }
+    if (corsBlocked.current) { setNotice('Downloading needs one Backblaze setting first: see “Playing with the screen off” in Settings.'); return }
+    dlQueue.current.push(...list)
+    dlStats.current.total += list.length
+    setDl({ ...dlStats.current })
+    if (!dlRunning.current) runDownloads()
+  }
+  const runDownloads = async () => {
+    dlRunning.current = true
+    while (dlQueue.current.length && !dlStop.current) {
+      const s = dlQueue.current[0]
+      let ok = false
+      try {
+        if (isCached(s.id)) ok = setPinned(s.id, true) // already kept on the phone: just mark it downloaded
+        else {
+          const blob = blobs.current.get(s.id)?.blob || await fetch(urlOf(s)).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.blob() })
+          ok = await putCached(s, blob, { pin: true })
+        }
+        if (ok) await saveCover(s)
+      } catch {}
+      dlQueue.current.shift()
+      dlStats.current.done += 1
+      if (!ok) dlStats.current.failed += 1
+      setDl({ ...dlStats.current })
+    }
+    const { done, total, failed } = dlStats.current
+    if (dlStop.current) say(`Download stopped (${done - failed} of ${total} saved)`)
+    else if (total) say(failed ? `Downloaded ${done - failed} of ${total} songs; ${failed} could not be saved` : `Downloaded ${total} song${total === 1 ? '' : 's'}`)
+    log('downloads', `${done - failed} of ${total} saved${failed ? `, ${failed} failed` : ''}`)
+    dlQueue.current = []; dlStats.current = { done: 0, total: 0, failed: 0 }; dlRunning.current = false; dlStop.current = false
+    setDl(null)
+  }
+  const stopDownloads = () => { dlStop.current = true }
+  const removeDownload = (s) => { removeCached(s.id); say(`Removed the download of “${s.title}”`) }
+  // Lists kept downloaded: 'favourites' or 'playlist:<id>'. Songs added to them later download automatically.
+  const listSongs = (key, lib = { songs, favs, playlists }) => {
+    const byId = new Map(lib.songs.map((s) => [s.id, s]))
+    const ids = key === 'favourites' ? [...lib.favs] : lib.playlists.find((p) => `playlist:${p.id}` === key)?.song_ids ?? []
+    return ids.map((id) => byId.get(id)).filter(Boolean)
+  }
+  const downloadList = (key) => { setListDownloaded(key, true); download(listSongs(key)) }
+  const removeListDownload = (key) => {
+    setListDownloaded(key, false)
+    const stillWanted = new Set(downloadedLists().flatMap((k) => listSongs(k).map((s) => s.id)))
+    listSongs(key).forEach((s) => { if (isPinned(s.id) && !stillWanted.has(s.id)) removeCached(s.id) })
+    say('Downloads removed from this phone')
+  }
+  const isListDownloaded = (key) => downloadedLists().includes(key)
+
   // ---------- Play counts ("Most played") ----------
   // A play counts once you have really listened for 30 seconds (or half of a song shorter than a minute).
   // Only normal playback adds up: jumping forward does not count as listening.
@@ -568,7 +669,7 @@ export function PlayerProvider({ children }) {
     if (l.secs >= (len && len < 60 ? len / 2 : 30)) {
       l.counted = true
       setSongs((list) => list.map((x) => (x.id === s.id ? { ...x, plays: (x.plays || 0) + 1 } : x)))
-      if (s.remote) api.post(`/songs/${s.id}/played`).catch(() => {})
+      if (s.remote) send('POST', `/songs/${s.id}/played`).catch(() => {})
       keepOnPhone(s)
     }
   }
@@ -577,7 +678,7 @@ export function PlayerProvider({ children }) {
   const keepOnPhone = (s) => {
     if (!s.remote || !cacheSettings().on) return
     if (isCached(s.id)) return touchCached(s.id)
-    const saved = (ok) => { if (ok) log('kept on the phone', `"${s.title}": next time it plays without a download`) }
+    const saved = (ok) => { if (ok) { saveCover(s); log('kept on the phone', `"${s.title}": next time it plays without a download`) } }
     const b = blobs.current.get(s.id)
     if (b?.blob) { putCached(s, b.blob).then(saved); return } // already downloaded ahead: nothing extra to fetch
     // It was streamed, so the phone has no copy yet: fetch it once more, quietly, to keep it.
@@ -738,7 +839,8 @@ export function PlayerProvider({ children }) {
     const has = favs.has(id)
     setFavs((f) => { const n = new Set(f); has ? n.delete(id) : n.add(id); return n })
     if (!songs.find((s) => s.id === id)?.remote) return
-    const call = has ? api.del(`/favourites/${id}`) : api.put(`/favourites/${id}`)
+    const call = send(has ? 'DELETE' : 'PUT', `/favourites/${id}`)
+    if (!has && downloadedLists().includes('favourites')) download(songs.find((s) => s.id === id)) // keep Favourites downloaded
     call.catch((e) => {
       setFavs((f) => { const n = new Set(f); has ? n.add(id) : n.delete(id); return n })
       setNotice(`Could not update favourites: ${e.message}`)
@@ -747,7 +849,7 @@ export function PlayerProvider({ children }) {
 
   // Upload audio files to the TuneSpace server (saved permanently in the backend's data folder).
   const addFiles = async (files) => {
-    if (!online) return setNotice('The server is not reachable, so songs cannot be saved. Start the backend and refresh the page.')
+    if (!online) return setNotice('Adding songs needs an internet connection.')
     const added = []
     const failed = []
     const skipped = []
@@ -792,6 +894,7 @@ export function PlayerProvider({ children }) {
   }
 
   const deleteSong = async (id) => {
+    if (!onlineRef.current) return setNotice('Deleting songs needs an internet connection.')
     removeCached(id)
     try {
       try {
@@ -834,6 +937,7 @@ export function PlayerProvider({ children }) {
     base.current = base.current.map(upd)
   }
   const saveSong = async (id, fields, coverBlob, wholeAlbum) => {
+    if (!onlineRef.current) throw new Error('Editing songs needs an internet connection.')
     await api.patch(`/songs/${id}`, fields)
     if (coverBlob) {
       const fd = new FormData()
@@ -850,6 +954,7 @@ export function PlayerProvider({ children }) {
   // Playlists (saved on the server).
   const swap = (p) => setPlaylists((l) => l.map((x) => (x.id === p.id ? p : x)))
   const createPlaylist = async (name, songId) => {
+    if (!onlineRef.current) return setNotice('Creating a playlist needs an internet connection.')
     try {
       let p = await api.send('/playlists', { name })
       if (songId) p = await api.put(`/playlists/${p.id}/songs/${songId}`)
@@ -857,9 +962,14 @@ export function PlayerProvider({ children }) {
       return p
     } catch (e) { setNotice(`Could not create the playlist: ${e.message}`) }
   }
-  const renamePlaylist = (id, name) => api.patch(`/playlists/${id}`, { name }).then(swap).catch((e) => setNotice(`Could not rename: ${e.message}`))
-  const deletePlaylist = (id) => api.del(`/playlists/${id}`).then(() => setPlaylists((l) => l.filter((x) => x.id !== id))).catch((e) => setNotice(`Could not delete: ${e.message}`))
-  const addToPlaylist = (id, songId) => api.put(`/playlists/${id}/songs/${songId}`).then(swap).catch((e) => setNotice(`Could not add the song: ${e.message}`))
+  const renamePlaylist = (id, name) => (!onlineRef.current ? setNotice('Renaming a playlist needs an internet connection.') : api.patch(`/playlists/${id}`, { name }).then(swap).catch((e) => setNotice(`Could not rename: ${e.message}`)))
+  const deletePlaylist = (id) => (!onlineRef.current ? setNotice('Deleting a playlist needs an internet connection.') : api.del(`/playlists/${id}`).then(() => { setPlaylists((l) => l.filter((x) => x.id !== id)); setListDownloaded(`playlist:${id}`, false) }).catch((e) => setNotice(`Could not delete: ${e.message}`)))
+  const addToPlaylist = (id, songId) => {
+    if (downloadedLists().includes(`playlist:${id}`)) download(songs.find((s) => s.id === songId)) // keep it downloaded
+    return send('PUT', `/playlists/${id}/songs/${songId}`)
+      .then((p) => (p ? swap(p) : setPlaylists((l) => l.map((x) => (x.id === id && !x.song_ids.includes(songId) ? { ...x, song_ids: [...x.song_ids, songId] } : x)))))
+      .catch((e) => setNotice(`Could not add the song: ${e.message}`))
+  }
   const orderSave = useRef({})
   const movePlaylistSong = (id, from, to) => {
     const p = playlists.find((x) => x.id === id)
@@ -872,8 +982,8 @@ export function PlayerProvider({ children }) {
     const version = ++o.version
     clearTimeout(o.timer)
     o.timer = setTimeout(() => {
-      api.putJson(`/playlists/${id}/order`, { song_ids: ids })
-        .then((saved) => { if (version === o.version) swap(saved) }) // a newer move is on its way: keep that one
+      send('PUTJSON', `/playlists/${id}/order`, { song_ids: ids })
+        .then((saved) => { if (saved && version === o.version) swap(saved) }) // a newer move is on its way: keep that one
         .catch((e) => {
           if (version !== o.version) return
           setNotice(`Could not save the new order: ${e.message}`)
@@ -881,21 +991,54 @@ export function PlayerProvider({ children }) {
         })
     }, 800)
   }
-  const removeFromPlaylist = (id, songId) => api.del(`/playlists/${id}/songs/${songId}`).then(swap).catch((e) => setNotice(`Could not remove the song: ${e.message}`))
+  const removeFromPlaylist = (id, songId) => send('DELETE', `/playlists/${id}/songs/${songId}`)
+    .then((p) => (p ? swap(p) : setPlaylists((l) => l.map((x) => (x.id === id ? { ...x, song_ids: x.song_ids.filter((n) => n !== songId) } : x)))))
+    .catch((e) => setNotice(`Could not remove the song: ${e.message}`))
 
   // Stop the music if the app closes (for example after logging out).
   useEffect(() => () => { audio.pause(); audio.removeAttribute('src') }, [])
 
-  // Load the saved library when the app opens.
+  // Fetches the whole library from the server (after sending any changes that waited offline).
+  const fromServer = async () => {
+    await sendWaiting(api)
+    const list = await api.get('/songs')
+    const [favList, recList, pls] = await Promise.all([api.get('/favourites'), api.get('/recent'), api.get('/playlists')])
+    const mapped = list.map(fromApi)
+    const favIds = new Set(favList.map((s) => s.id))
+    setSongs(mapped); setFavs(favIds); setRecent(recList.map(fromApi)); setPlaylists(pls)
+    loaded.current = true
+    markOnline(true)
+    tidyCache(mapped).catch(() => {})
+    // Downloaded playlists and Favourites stay up to date: songs added since get downloaded now.
+    const lib = { songs: mapped, favs: favIds, playlists: pls }
+    for (const key of downloadedLists()) {
+      if (key.startsWith('playlist:') && !pls.some((p) => `playlist:${p.id}` === key)) { setListDownloaded(key, false); continue }
+      download(listSongs(key, lib), true)
+    }
+    return mapped
+  }
+  // Back online: refresh the song-link token, send waiting changes, and reload the library.
+  const reconnect = async () => {
+    try {
+      const { media_token } = await api.post('/auth/media-token')
+      saveAuth({ ...getAuth(), media_token })
+      const mapped = await fromServer()
+      log('back online', 'changes made offline were sent')
+      return mapped
+    } catch { return null }
+  }
   useEffect(() => {
-    api.get('/songs')
-      .then(async (list) => {
-        const [favList, recList, pls] = await Promise.all([api.get('/favourites'), api.get('/recent'), api.get('/playlists')])
-        const mapped = list.map(fromApi)
-        setSongs(mapped); setFavs(new Set(favList.map((s) => s.id))); setRecent(recList.map(fromApi)); setPlaylists(pls)
-        tidyCache(mapped.map((s) => s.id)).catch(() => {})
+    const tryAgain = () => { if (!onlineRef.current) reconnect() }
+    window.addEventListener('online', tryAgain)
+    const id = setInterval(tryAgain, 30000) // the phone may say "online" while the server is still unreachable
+    return () => { window.removeEventListener('online', tryAgain); clearInterval(id) }
+  }, [])
+
+  // Load the library when the app opens: from the server, or from the copy on this phone when offline.
+  useEffect(() => {
+    fromServer()
+      .then((mapped) => {
         restore(mapped)
-        setOnline(true)
         // Open the connection to the song storage early, so the first song starts sooner.
         api.get('/storage').then((i) => {
           if (!i.cloud_host || document.querySelector('link[data-songs-host]')) return
@@ -904,7 +1047,15 @@ export function PlayerProvider({ children }) {
           document.head.appendChild(l)
         }).catch(() => {})
       })
-      .catch(() => setNotice('Cannot reach the TuneSpace server. Check your connection and refresh.'))
+      .catch(() => {
+        const lib = loadLibrary()
+        if (!lib?.songs?.length) return setNotice('Cannot reach the TuneSpace server. Check your connection and refresh.')
+        setSongs(lib.songs); setFavs(new Set(lib.favs)); setRecent(lib.recent || []); setPlaylists(lib.playlists || [])
+        loaded.current = true
+        markOnline(false)
+        restore(lib.songs)
+        log('offline', `opened with the library saved on this phone (${cachedIds().length} songs can play)`)
+      })
   }, [])
 
   useEffect(() => {
@@ -1073,6 +1224,7 @@ export function PlayerProvider({ children }) {
 
   const value = {
     songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistSong,
+    kept, pinned, dl, download, stopDownloads, removeDownload, downloadList, removeListDownload, isListDownloaded, reconnect,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
     playNext, addToQueue, moveQueued, clearQueued, toast, sleep, sleepLeft, setSleep,
     toggleFav, addFiles, setNotice, setQueueOpen,

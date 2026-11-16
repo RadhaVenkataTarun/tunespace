@@ -1,4 +1,4 @@
-import { Play, Pause, Heart, Minus, Cloud, HardDrive, ChevronUp, ChevronDown, ChevronsUp } from 'lucide-react'
+import { Play, Pause, Heart, Minus, Cloud, HardDrive, ChevronUp, ChevronDown, ChevronsUp, ArrowDownCircle } from 'lucide-react'
 import Cover from './Cover'
 import Tip from './Tip'
 import SongMenu from './SongMenu'
@@ -12,8 +12,9 @@ export default function SongList({ list, ctx, onRemove, reorder, showPlays }) {
     <ul className="flex flex-col">
       {list.map((s, i) => {
         const active = current.id === s.id
+        const away = ctx.online === false && !ctx.kept?.has(s.id) // offline, and this song is not on the phone
         return (
-          <li key={s.id} className="group flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70">
+          <li key={s.id} className={`group flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70 ${away ? 'opacity-40' : ''}`}>
             <button
               onClick={() => play(s, list)}
               aria-label={`Play ${s.title}`}
@@ -27,7 +28,10 @@ export default function SongList({ list, ctx, onRemove, reorder, showPlays }) {
             </button>
             <div className="min-w-0 flex-1">
               <p className={`truncate font-semibold ${active ? 'text-accent' : ''}`}>{s.title}</p>
-              <p className="truncate text-sm text-mute">{s.artist}</p>
+              <p className="flex items-center gap-1 truncate text-sm text-mute">
+                {ctx.pinned?.has(s.id) && <ArrowDownCircle size={14} className="shrink-0 text-accent" aria-label="Downloaded" />}
+                <span className="truncate">{away ? 'Needs internet' : s.artist}</span>
+              </p>
             </div>
             <p className="hidden md:block w-48 truncate text-sm text-mute">{s.album}</p>
             {showPlays && <span className="shrink-0 text-xs text-mute tabular-nums">{s.plays} {s.plays === 1 ? 'play' : 'plays'}</span>}

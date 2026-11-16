@@ -1,14 +1,22 @@
 import { useEffect, useState } from 'react'
 import { Music2 } from 'lucide-react'
 import { mediaUrl } from '../api'
+import { coverFromPhone } from '../songCache'
 
 // Shows the movie / album picture when there is one, otherwise a colourful placeholder.
+// Without internet the picture comes from the copy kept on this phone (for songs kept or downloaded there).
 export default function Cover({ hue = 260, className = '', round = false, src }) {
   const [bad, setBad] = useState(false)
-  useEffect(() => { setBad(false) }, [src])
+  const [phone, setPhone] = useState(null)
+  useEffect(() => { setBad(false); setPhone(null) }, [src])
+  const failed = () => {
+    setBad(true)
+    if (src && !src.startsWith('blob:')) coverFromPhone(src).then((u) => { if (u) setPhone(u) })
+  }
   const shape = round ? 'rounded-full' : 'rounded-lg'
-  if (src && !bad) {
-    return <img src={src.startsWith('blob:') ? src : mediaUrl(src)} alt="" loading="lazy" onError={() => setBad(true)} className={`shrink-0 object-cover ${shape} ${className}`} />
+  const show = phone || (src && !bad ? (src.startsWith('blob:') ? src : mediaUrl(src)) : null)
+  if (show) {
+    return <img src={show} alt="" loading="lazy" onError={phone ? () => setPhone(null) : failed} className={`shrink-0 object-cover ${shape} ${className}`} />
   }
   return (
     <div
