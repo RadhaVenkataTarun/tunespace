@@ -383,9 +383,13 @@ export function PlayerProvider({ children }) {
         const j = (i + k) % q.length
         if (isCached(q[j].id)) return start(q, j, auto)
       }
+      // No more songs on the phone ahead: stop, ready at the first song on the phone (not on a song that cannot play).
       audio.pause(); setPlaying(false); setSessionState('paused'); keepAlive(false)
-      log('offline', 'none of the next songs are on this phone')
-      setNotice('You are offline, and none of the next songs are on this phone.')
+      const first = q.findIndex((x) => isCached(x.id))
+      log('offline', 'played all the songs on this phone in this list')
+      if (first < 0) return setNotice('You are offline, and none of these songs are on this phone.')
+      cue(q, first)
+      say('Played all the songs on this phone. Press play to start again, or turn on Repeat.')
       return
     }
     if (!s.src) {
@@ -406,6 +410,21 @@ export function PlayerProvider({ children }) {
       return
     }
     begin(s, i, auto)
+  }
+
+  // Makes a song the current one, loaded and paused: pressing Play starts it.
+  const cue = (q, i) => {
+    live.current = { ...live.current, queue: q, index: i }
+    setQueue(q); setIndex(i)
+    const s = q[i]
+    const ready = () => {
+      if (live.current.queue[live.current.index]?.id !== s.id) return
+      activate(s)
+      setPlaying(false); setSessionState('paused'); saveNow()
+    }
+    if (!blobs.current.get(s.id)?.url && isCached(s.id)) {
+      getCached(s.id).then((kept) => { if (kept) blobs.current.set(s.id, { url: URL.createObjectURL(kept), kept: true }); ready() })
+    } else ready()
   }
 
   // Second half of start(): the song's file is chosen, play it.
@@ -488,10 +507,13 @@ export function PlayerProvider({ children }) {
       }
       return start(q, ni, auto)
     }
-    audio.pause() // a song finishing on its own stops at the end of the queue
-    audio.currentTime = 0
-    setPlaying(false); setSessionState('paused'); saveNow(); keepAlive(false)
+    // A song finishing on its own at the end of the list: stop, ready at the first song (Play starts the list again).
+    audio.pause()
+    setPlaying(false); setSessionState('paused'); keepAlive(false)
     log('end of the queue')
+    const first = onlineRef.current ? 0 : q.findIndex((x) => isCached(x.id))
+    if (first >= 0 && first !== i) cue(q, first)
+    else { audio.currentTime = 0; saveNow() }
   }
 
   const prev = () => {

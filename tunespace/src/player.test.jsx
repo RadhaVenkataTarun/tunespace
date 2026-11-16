@@ -338,6 +338,28 @@ describe('offline', () => {
     expect(ctx.playing).toBe(false) // E and F are not on the phone either: the music stops after D
   })
 
+  it('after the last song on the phone it waits at the first one, ready to play; Repeat keeps going', async () => {
+    await openOffline([2, 4])
+    await act(async () => { ctx.play(S('D'), ctx.songs) }); await wait(20) // offline, the list is just B and D
+    await finish(); await wait(50)
+    expect(ctx.current.title).toBe('B') // back at the first song, never on a song that cannot play
+    expect(ctx.playing).toBe(false)
+    await act(async () => { ctx.toggle() }); await wait(20)
+    expect(ctx.playing).toBe(true); expect(ctx.current.title).toBe('B')
+    expect(main().getAttribute('src')).toMatch(/^blob:/)
+    await act(async () => { ctx.cycleRepeat() }) // Repeat all
+    await finish(); await wait(20)
+    expect(ctx.current.title).toBe('D')
+    await finish(); await wait(20)
+    expect(ctx.current.title).toBe('B'); expect(ctx.playing).toBe(true) // goes round and round
+  })
+
+  it('online too: when a list ends, it waits at its first song', async () => {
+    await act(async () => { ctx.play(S('F'), ctx.songs) }); await wait(20)
+    await finish(); await wait(20)
+    expect(ctx.current.title).toBe('A'); expect(ctx.playing).toBe(false)
+  })
+
   it('a queue made online skips songs that are not on the phone, and stops when none are left', async () => {
     server.playlists = []
     cleanup(); audios = []
@@ -348,9 +370,9 @@ describe('offline', () => {
     await act(async () => { ctx.toggleFav(1) }) // the app notices the connection is gone
     await finish(); await wait(20)
     expect(ctx.current.title).toBe('C') // B skipped
-    await finish(); await wait(20)
+    await finish(); await wait(50)
     expect(ctx.playing).toBe(false)
-    expect(ctx.notice).toMatch(/none of the next songs are on this phone/)
+    expect(ctx.current.title).toBe('C') // ready at the song on the phone, not stuck on D, E or F
   })
 
   it('changes made offline wait, and are sent first when back online', async () => {
