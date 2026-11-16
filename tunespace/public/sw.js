@@ -1,6 +1,7 @@
 // TuneSpace service worker: keeps the app screens available offline and makes the app installable.
 // It never touches the API, songs or pictures: those always come live from the server.
-const CACHE = 'tunespace-shell-v1' // change the number to force everyone to refresh the cached app files
+// (Songs you listened to are kept separately by the app itself, in 'tunespace-songs-*'; this file never deletes them.)
+const CACHE = 'tunespace-shell-v2' // change the number to force everyone to refresh the cached app files
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png']
 
 self.addEventListener('install', (e) => {
@@ -10,7 +11,7 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('tunespace-shell-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   )
 })

@@ -5,6 +5,7 @@ import { groupBy } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth } from './api'
 import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY, KEEPALIVE_KEY, isAndroid } from './player'
+import { supported as phoneCacheWorks, cacheSettings, saveCacheSettings, cacheUsage, clearCache, removeOld, SIZE_CHOICES, DAY_CHOICES } from './songCache'
 import AddSongs from './components/AddSongs'
 import Cover from './components/Cover'
 import SongList from './components/SongList'
@@ -375,6 +376,7 @@ export function SettingsPage({ ctx }) {
         )}
         {moveMsg && <p role="status" className="mt-3 text-sm text-mute">{moveMsg}</p>}
       </section>
+      <PhoneSongsSetting />
       <CrossfadeSetting />
       <DuplicatesSetting ctx={ctx} />
       <FastSwitchSetting ctx={ctx} />
@@ -472,6 +474,58 @@ const Choice = ({ label, hint, children }) => (
   </label>
 )
 const selectCls = 'w-full rounded-lg border border-line bg-raised px-3 py-2.5 text-base disabled:opacity-50'
+
+function PhoneSongsSetting() {
+  const [set, setSet] = useState(cacheSettings)
+  const [use, setUse] = useState(cacheUsage)
+  const refresh = () => { setSet(cacheSettings()); setUse(cacheUsage()) }
+  useEffect(() => { const id = setInterval(() => setUse(cacheUsage()), 3000); return () => clearInterval(id) }, [])
+  const change = async (patch) => { saveCacheSettings(patch); await removeOld(); refresh() }
+  const toggle = async (on) => {
+    if (!on && use.count && !window.confirm(`Turn this off and remove the ${use.count} song${use.count === 1 ? '' : 's'} kept on this phone?`)) return
+    saveCacheSettings({ on })
+    if (!on) await clearCache()
+    refresh()
+  }
+  const clear = async () => {
+    if (!window.confirm('Remove all songs kept on this phone? They will download again the next time you play them.')) return
+    await clearCache(); refresh()
+  }
+  const limit = set.mb * 1048576
+  const pct = Math.min(100, (use.bytes / limit) * 100)
+  const size = (mb) => (mb >= 1000 ? `${mb / 1000} GB` : `${mb} MB`)
+  if (!phoneCacheWorks()) return null
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <label className="flex items-start justify-between gap-4">
+        <span>
+          <span className="block font-bold">Keep songs I listen to on this phone</span>
+          <span className="mt-1 block text-sm text-mute">A song you listen to for 30 seconds is saved in the app’s private storage, so playing it again needs no download: no mobile data, and none of your daily Backblaze allowance.</span>
+        </span>
+        <input type="checkbox" checked={set.on} onChange={(e) => toggle(e.target.checked)} className="mt-1 h-5 w-5 shrink-0 accent-accent" />
+      </label>
+      {set.on && <>
+        <div className="mt-4 flex items-baseline justify-between gap-3 text-sm">
+          <span className="text-mute">{use.count} song{use.count === 1 ? '' : 's'} kept</span>
+          <span><b className="tabular-nums">{bytes(use.bytes)}</b> <span className="text-mute">of {size(set.mb)}</span></span>
+        </div>
+        <div className="mt-2 h-2 rounded-full bg-line"><div className="h-2 rounded-full bg-accent" style={{ width: `${pct > 0 ? Math.max(pct, 1.5) : 0}%` }} /></div>
+        <Choice label="Space to use" hint="When it is full, the song you have not played for the longest time makes room.">
+          <select value={set.mb} onChange={(e) => change({ mb: Number(e.target.value) })} className={selectCls}>
+            {SIZE_CHOICES.map((mb) => <option key={mb} value={mb}>{size(mb)}{mb === 500 ? ' (recommended)' : ''}</option>)}
+          </select>
+        </Choice>
+        <Choice label="Remove songs not played for">
+          <select value={set.days} onChange={(e) => change({ days: Number(e.target.value) })} className={selectCls}>
+            {DAY_CHOICES.map((d) => <option key={d} value={d}>{d} days</option>)}
+          </select>
+        </Choice>
+        <button onClick={clear} disabled={!use.count} className="mt-4 rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-50">Clear now</button>
+        <p className="mt-3 text-xs text-mute">Kept only on this phone, inside the app (not in your gallery or Downloads). Clearing Chrome’s data or removing the app deletes them; a removed song simply downloads again when you play it.</p>
+      </>}
+    </section>
+  )
+}
 
 function CrossfadeSetting() {
   const [secs, setSecs] = useState(() => { try { return Number(localStorage.getItem(CROSSFADE_KEY)) || 0 } catch { return 0 } })

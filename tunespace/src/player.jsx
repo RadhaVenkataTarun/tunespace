@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { api, API_ORIGIN, mediaUrl } from './api'
+import { isCached, getCached, putCached, touchCached, removeCached, tidyCache, cacheSettings } from './songCache'
 
 const PlayerCtx = createContext(null)
 export const usePlayer = () => useContext(PlayerCtx)
@@ -243,11 +244,20 @@ export function PlayerProvider({ children }) {
     const ctl = new AbortController()
     blobs.current.set(s.id, { ctl })
     try {
+      const kept = isCached(s.id) ? await getCached(s.id) : null // on the phone already: no download
+      if (kept) {
+        if (blobs.current.get(s.id)?.ctl !== ctl) return
+        blobs.current.set(s.id, { url: URL.createObjectURL(kept), kept: true })
+        trimBlobs()
+        ensureAhead()
+        return
+      }
+      if (onPhoneOnly(s)) { blobs.current.delete(s.id); return }
       const res = await fetch(urlOf(s), { signal: ctl.signal })
       if (!res.ok) throw new Error(String(res.status))
       const blob = await res.blob()
       if (blobs.current.get(s.id)?.ctl !== ctl) return // cancelled while downloading
-      blobs.current.set(s.id, { url: URL.createObjectURL(blob) })
+      blobs.current.set(s.id, { url: URL.createObjectURL(blob), blob })
       setFast('ok')
       trimBlobs()
       ensureAhead() // carry on with the song after that
@@ -265,11 +275,18 @@ export function PlayerProvider({ children }) {
     }
   }
   // Starts downloading the next song that is not in memory yet (one at a time).
-  const ensureAhead = (force = false) => {
-    if (streamOnly()) return // streaming mode: nothing is downloaded ahead
+  // A song that may only come from the phone's storage now (no downloading ahead in this situation).
+  const onPhoneOnly = () => {
     const conn = navigator.connection
-    if (corsBlocked.current || conn?.saveData || ['slow-2g', '2g'].includes(conn?.effectiveType)) return
+    return streamOnly() || corsBlocked.current || conn?.saveData || ['slow-2g', '2g'].includes(conn?.effectiveType)
+  }
+  const ensureAhead = (force = false) => {
     if ([...blobs.current.values()].some((b) => b.ctl)) return
+    if (onPhoneOnly()) { // no downloading ahead: still prepare upcoming songs that are kept on the phone
+      const s = upcoming(aheadCount()).find((x) => isCached(x.id) && !blobs.current.has(x.id))
+      if (s) fetchBlob(s)
+      return
+    }
     if (!force && document.visibilityState === 'visible') { // on screen: let the current song finish downloading first
       const len = audio.duration
       if (!len || !isFinite(len)) return
@@ -341,7 +358,8 @@ export function PlayerProvider({ children }) {
     const hit = blobs.current.get(s.id)
     if (hit?.ctl) dropBlob(s.id) // still downloading: stream it instead of waiting
     audio.preload = 'auto'
-    audio.src = (!streamOnly() && blobs.current.get(s.id)?.url) || urlOf(s)
+    const b = blobs.current.get(s.id)
+    audio.src = ((b?.kept || !streamOnly()) && b?.url) || urlOf(s) // a copy kept on the phone is used in every mode
     audio.loop = live.current.repeat === 'one'; audio.volume = volumeRef.current
     setDuration(0); setTime(0)
     trimBlobs()
@@ -359,8 +377,25 @@ export function PlayerProvider({ children }) {
       return
     }
     setNotice('')
+    if (!blobs.current.get(s.id)?.url && isCached(s.id)) { // kept on the phone: play it from there, no download
+      blobs.current.set(s.id, { ctl: new AbortController() })
+      getCached(s.id).then((kept) => {
+        const still = live.current.queue[live.current.index]?.id === s.id
+        if (kept) blobs.current.set(s.id, { url: URL.createObjectURL(kept), kept: true })
+        else blobs.current.delete(s.id)
+        if (still) begin(s, i, auto)
+        else if (!kept) dropBlob(s.id)
+      })
+      return
+    }
+    begin(s, i, auto)
+  }
+
+  // Second half of start(): the song's file is chosen, play it.
+  const begin = (s, i, auto) => {
     activate(s)
     const fromMemory = (audio.getAttribute('src') || '').startsWith('blob:')
+    if (blobs.current.get(s.id)?.kept) { touchCached(s.id); log('playing from the phone', `"${s.title}" (no download)`) }
     log(auto ? 'next song started by itself' : 'song started', `#${i + 1} "${s.title}" (${fromMemory ? 'from memory' : 'streaming'}, ${s.cover ? 'has a picture' : 'no picture'})`)
     autoStart.current = { id: s.id, at: auto && document.visibilityState === 'hidden' ? Date.now() : 0, retried: false }
     listen.current = { id: s.id, secs: 0, last: 0, counted: false }
@@ -534,7 +569,21 @@ export function PlayerProvider({ children }) {
       l.counted = true
       setSongs((list) => list.map((x) => (x.id === s.id ? { ...x, plays: (x.plays || 0) + 1 } : x)))
       if (s.remote) api.post(`/songs/${s.id}/played`).catch(() => {})
+      keepOnPhone(s)
     }
+  }
+
+  // A song you listened to is kept on the phone, so the next time it plays without a download.
+  const keepOnPhone = (s) => {
+    if (!s.remote || !cacheSettings().on) return
+    if (isCached(s.id)) return touchCached(s.id)
+    const saved = (ok) => { if (ok) log('kept on the phone', `"${s.title}": next time it plays without a download`) }
+    const b = blobs.current.get(s.id)
+    if (b?.blob) { putCached(s, b.blob).then(saved); return } // already downloaded ahead: nothing extra to fetch
+    // It was streamed, so the phone has no copy yet: fetch it once more, quietly, to keep it.
+    const conn = navigator.connection
+    if (corsBlocked.current || conn?.saveData) return
+    fetch(urlOf(s)).then((r) => (r.ok ? r.blob() : null)).then((blob) => (blob ? putCached(s, blob) : false)).then(saved).catch(() => {})
   }
 
   // ---------- A song that will not load ----------
@@ -611,6 +660,8 @@ export function PlayerProvider({ children }) {
     const { queue: q, index: i, repeat: r } = live.current
     if (q.length < 2 || !(i + 1 < q.length || r === 'all')) return // nothing comes next
     if (sleepRef.current?.mode === 'song') return // the sleep timer stops after this song
+    const nxt = i + 1 < q.length ? q[i + 1] : q[0]
+    if (isCached(nxt?.id) && !blobs.current.get(nxt.id)?.url) return // its phone copy is not ready yet: plain change
     if (sleepRef.current?.mode === 'time' && sleepRef.current.until - Date.now() < D * 1000) return
     const src = audio.getAttribute('src')
     if (!src) return
@@ -741,6 +792,7 @@ export function PlayerProvider({ children }) {
   }
 
   const deleteSong = async (id) => {
+    removeCached(id)
     try {
       try {
         await api.del(`/songs/${id}`)
@@ -841,6 +893,7 @@ export function PlayerProvider({ children }) {
         const [favList, recList, pls] = await Promise.all([api.get('/favourites'), api.get('/recent'), api.get('/playlists')])
         const mapped = list.map(fromApi)
         setSongs(mapped); setFavs(new Set(favList.map((s) => s.id))); setRecent(recList.map(fromApi)); setPlaylists(pls)
+        tidyCache(mapped.map((s) => s.id)).catch(() => {})
         restore(mapped)
         setOnline(true)
         // Open the connection to the song storage early, so the first song starts sooner.

@@ -53,6 +53,8 @@ if (!globalThis.crypto?.subtle) Object.defineProperty(globalThis, 'crypto', { va
 if (!File.prototype.arrayBuffer) File.prototype.arrayBuffer = function () { return new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsArrayBuffer(this) }) }
 
 const { PlayerProvider, usePlayer, CROSSFADE_KEY, PLAYMODE_KEY, KEEPALIVE_KEY, readLog } = await import('./player')
+const { installFakeCaches, removeFakeCaches } = await import('./fakeCaches')
+const { isCached, cacheUsage } = await import('./songCache')
 let ctx
 const Grab = () => { ctx = usePlayer(); return null }
 const main = () => audios[0]
@@ -65,7 +67,7 @@ const finish = () => act(async () => { const a = main(); a._ended = true; a._pau
 const at = (t) => act(async () => { main().currentTime = t; main().dispatchEvent(new Event('timeupdate')) })
 const logText = () => readLog().join('\n')
 
-afterEach(() => { cleanup(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.useRealTimers(); removeFakeCaches() })
 beforeEach(async () => {
   localStorage.clear(); audios = []; hidden = false; failing = () => false
   ua = 'Mozilla/5.0 (Linux; Android 10; K) Chrome/157 Mobile'
@@ -234,5 +236,55 @@ describe('uploads', () => {
     await act(async () => { await ctx.addFiles([f]) })
     expect(server.calls.some(([m]) => m === 'upload')).toBe(false)
     expect(ctx.notice).toMatch(/Skipped 1 song already in your library: A copy\.mp3/)
+  })
+})
+
+describe('songs kept on the phone', () => {
+  const songFetches = () => globalThis.fetch.mock.calls.filter((c) => String(c[0]).includes('/audio')).map((c) => String(c[0]))
+  const listen30 = async () => { for (let t = 1; t <= 31; t++) await at(t) }
+  beforeEach(() => {
+    installFakeCaches()
+    globalThis.fetch = vi.fn(async (u) => ({ ok: true, blob: async () => new Blob([String(u)], { type: 'audio/mpeg' }) }))
+  })
+
+  it('a song downloaded ahead and listened to is kept, with no extra download', async () => {
+    hidden = true
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await wait(50) // B is downloaded ahead
+    await finish(); await wait(20)
+    expect(ctx.current.title).toBe('B')
+    const before = songFetches().filter((u) => u.includes('/songs/2/')).length
+    await listen30(); await wait(50)
+    expect(isCached(2)).toBe(true)
+    expect(songFetches().filter((u) => u.includes('/songs/2/')).length).toBe(before) // nothing downloaded again
+    expect(logText()).toMatch(/kept on the phone/)
+  })
+
+  it('a streamed song is fetched once more to keep it, then plays from the phone without a download', async () => {
+    cleanup(); audios = []; localStorage.setItem(PLAYMODE_KEY, 'stream')
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(30)
+    await act(async () => { ctx.play(S('C'), ctx.songs) })
+    await listen30(); await wait(50)
+    expect(songFetches().filter((u) => u.includes('/songs/3/'))).toHaveLength(1) // the one extra download
+    expect(isCached(3)).toBe(true)
+    globalThis.fetch.mockClear()
+    await act(async () => { ctx.play(S('A'), ctx.songs) })
+    await act(async () => { ctx.play(S('C'), ctx.songs) }); await wait(30)
+    expect(main().getAttribute('src')).toMatch(/^blob:/) // even in streaming mode
+    expect(songFetches().filter((u) => u.includes('/songs/3/'))).toHaveLength(0)
+    expect(logText()).toMatch(/playing from the phone "C" \(no download\)/)
+  })
+
+  it('turned off: nothing is kept', async () => {
+    localStorage.setItem('tunespace_songcache_settings', JSON.stringify({ on: false }))
+    await listen30(); await wait(50)
+    expect(cacheUsage().count).toBe(0)
+  })
+
+  it('deleting a song removes its phone copy', async () => {
+    await listen30(); await wait(50)
+    expect(isCached(1)).toBe(true)
+    await act(async () => { await ctx.deleteSong(1) })
+    expect(isCached(1)).toBe(false)
   })
 })
