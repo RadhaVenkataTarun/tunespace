@@ -177,6 +177,7 @@ export function PlayerProvider({ children }) {
   const [buffering, setBuffering] = useState(false)
   const [online, setOnline] = useState(false) // the server can be reached
   const onlineRef = useRef(false)
+  const [connecting, setConnecting] = useState(false) // showing the saved library while the server wakes up
   const loaded = useRef(false) // the library is shown (from the server, or from the copy on this phone)
   const [kept, setKept] = useState(() => new Set(cachedIds()))       // songs that can play from this phone
   const [pinned, setPinnedSet] = useState(() => new Set(pinnedIds())) // songs you downloaded
@@ -340,7 +341,22 @@ export function PlayerProvider({ children }) {
     setQueue(q); setIndex(i); setShuffle(!!saved.shuffle); setRepeat(saved.repeat || 'off')
     if (typeof saved.volume === 'number') setVolume(saved.volume)
     const s = q[i]
-    if (s?.src) { resumeAt.current = saved.time || 0; audio.preload = 'metadata'; audio.src = urlOf(s); setDuration(s.dur || 0); setTime(saved.time || 0) }
+    if (s?.src) {
+      resumeAt.current = saved.time || 0; audio.preload = 'metadata'; setDuration(s.dur || 0); setTime(saved.time || 0)
+      if (isCached(s.id)) { // stored on this device: use that copy (no waiting for the server, no download)
+        getCached(s.id).then((kept) => {
+          if (live.current.queue[live.current.index]?.id === s.id && !audio.getAttribute('src')) {
+            if (kept) { const url = URL.createObjectURL(kept); blobs.current.set(s.id, { url, kept: true }); audio.src = url } else audio.src = urlOf(s)
+          }
+          afterRestore(s, saved)
+        })
+        return
+      }
+      audio.src = urlOf(s)
+    }
+    afterRestore(s, saved)
+  }
+  const afterRestore = (s, saved) => {
     const at = `"${s?.title}" at ${fmtTime(saved.time)}`
     if (saved.playing && !saved.closed) {
       // The music was playing and the app did not close normally: the phone stopped TuneSpace in the background.
@@ -1021,7 +1037,9 @@ export function PlayerProvider({ children }) {
   useEffect(() => () => { audio.pause(); audio.removeAttribute('src') }, [])
 
   // Fetches the whole library from the server (after sending any changes that waited offline).
-  const fromServer = async () => {
+  const syncing = useRef(null)
+  const fromServer = () => (syncing.current ??= loadFromServer().finally(() => { syncing.current = null }))
+  const loadFromServer = async () => {
     await sendWaiting(api)
     const list = await api.get('/songs')
     const [favList, recList, pls] = await Promise.all([api.get('/favourites'), api.get('/recent'), api.get('/playlists')])
@@ -1030,6 +1048,8 @@ export function PlayerProvider({ children }) {
     setSongs(mapped); setFavs(favIds); setRecent(recList.map(fromApi)); setPlaylists(pls)
     loaded.current = true
     markOnline(true)
+    setConnecting(false)
+    sendWaiting(api).catch(() => {}) // changes made while the server was waking up
     tidyCache(mapped).catch(() => {})
     // Downloaded playlists and Favourites stay up to date: songs added since get downloaded now.
     const lib = { songs: mapped, favs: favIds, playlists: pls }
@@ -1056,11 +1076,33 @@ export function PlayerProvider({ children }) {
     return () => { window.removeEventListener('online', tryAgain); clearInterval(id) }
   }, [])
 
-  // Load the library when the app opens: from the server, or from the copy on this phone when offline.
+  // Opening the app: show the library saved on this device at once (stored songs play straight away), and fetch
+  // the latest from the server in the background. On free hosting the server may need up to a minute to wake up.
   useEffect(() => {
+    const lib = loadLibrary()
+    const fromDevice = !!lib?.songs?.length
+    if (fromDevice) {
+      setSongs(lib.songs); setFavs(new Set(lib.favs)); setRecent(lib.recent || []); setPlaylists(lib.playlists || [])
+      loaded.current = true
+      markOnline(false)
+      setConnecting(true)
+      restore(lib.songs)
+      // The song you were last on may not be on this device: start ready at one that is.
+      const { queue: q, index: i } = live.current
+      if (q.length && !isCached(q[i]?.id)) {
+        const inQueue = q.findIndex((x) => isCached(x.id))
+        if (inQueue >= 0) cue(q, inQueue)
+        else {
+          const onPhone = lib.songs.filter((x) => isCached(x.id))
+          if (onPhone.length) { base.current = onPhone; cue(onPhone, 0) }
+        }
+      }
+      log('opened', `with the library saved on this device (${cachedIds().length} songs can play now); connecting to the server`)
+    }
     fromServer()
       .then((mapped) => {
-        restore(mapped)
+        restore(mapped) // only does something when nothing was restored from the device copy
+        if (fromDevice) log('connected', 'the library is up to date; every song can play')
         // Open the connection to the song storage early, so the first song starts sooner.
         api.get('/storage').then((i) => {
           if (!i.cloud_host || document.querySelector('link[data-songs-host]')) return
@@ -1070,23 +1112,9 @@ export function PlayerProvider({ children }) {
         }).catch(() => {})
       })
       .catch(() => {
-        const lib = loadLibrary()
-        if (!lib?.songs?.length) return setNotice('Cannot reach the TuneSpace server. Check your connection and refresh.')
-        setSongs(lib.songs); setFavs(new Set(lib.favs)); setRecent(lib.recent || []); setPlaylists(lib.playlists || [])
-        loaded.current = true
-        markOnline(false)
-        restore(lib.songs)
-        // The song you were last on may not be on this phone: start ready at one that is.
-        const { queue: q, index: i } = live.current
-        if (!isCached(q[i]?.id)) {
-          const inQueue = q.findIndex((x) => isCached(x.id))
-          if (inQueue >= 0) cue(q, inQueue)
-          else {
-            const onPhone = lib.songs.filter((x) => isCached(x.id))
-            if (onPhone.length) { base.current = onPhone; cue(onPhone, 0) }
-          }
-        }
-        log('offline', `opened with the library saved on this phone (${cachedIds().length} songs can play)`)
+        setConnecting(false)
+        if (!fromDevice) return setNotice('Cannot reach the TuneSpace server. Check your connection and refresh.')
+        log('offline', `the server cannot be reached (${cachedIds().length} songs can play from this device)`)
       })
   }, [])
 
@@ -1256,7 +1284,7 @@ export function PlayerProvider({ children }) {
 
   const value = {
     songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistSong,
-    kept, pinned, dl, download, stopDownloads, removeDownload, downloadList, removeListDownload, isListDownloaded, reconnect,
+    connecting, kept, pinned, dl, download, stopDownloads, removeDownload, downloadList, removeListDownload, isListDownloaded, reconnect,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
     playNext, addToQueue, moveQueued, clearQueued, toast, sleep, sleepLeft, setSleep,
     toggleFav, addFiles, setNotice, setQueueOpen,

@@ -30,7 +30,7 @@ export default function SongList({ list, ctx, onRemove, reorder, showPlays }) {
               <p className={`truncate font-semibold ${active ? 'text-accent' : ''}`}>{s.title}</p>
               <p className="flex items-center gap-1 truncate text-sm text-mute">
                 {ctx.pinned?.has(s.id) && <ArrowDownCircle size={14} className="shrink-0 text-accent" aria-label="Downloaded" />}
-                <span className="truncate">{away ? 'Needs internet' : s.artist}</span>
+                <span className="truncate">{away ? (ctx.connecting ? 'Available in a moment' : 'Needs internet') : s.artist}</span>
               </p>
             </div>
             <p className="hidden md:block w-48 truncate text-sm text-mute">{s.album}</p>

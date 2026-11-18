@@ -42,11 +42,13 @@ export default function App() {
       {(offline || (!ctx.online && ctx.songs.length > 0)) && (offlineSmall ? (
         <button onClick={() => setOfflineSmall(false)} aria-label="Offline: show details"
           className="fixed z-40 bottom-[calc(8.6rem+env(safe-area-inset-bottom))] md:bottom-28 left-4 md:left-72 flex items-center gap-2 rounded-full bg-raised border border-line px-3 py-1.5 text-xs font-semibold shadow-lg">
-          <span className="h-2 w-2 rounded-full bg-amber-400" /> Offline
+          <span className={`h-2 w-2 rounded-full ${ctx.connecting ? 'bg-accent animate-pulse' : 'bg-amber-400'}`} /> {ctx.connecting ? 'Connecting' : 'Offline'}
         </button>
       ) : (
         <div role="status" className="fixed z-40 bottom-[calc(8.6rem+env(safe-area-inset-bottom))] md:bottom-28 inset-x-4 md:left-72 md:right-auto md:max-w-md flex items-center justify-between gap-3 rounded-lg bg-raised border border-line px-4 py-2 text-sm shadow-lg">
-          <span><b>Offline.</b> <span className="text-mute">Songs on this phone can play; changes are sent when you are back online.</span></span>
+          {ctx.connecting
+            ? <span className="flex items-center gap-2"><span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-accent border-t-transparent" /><span><b>Waking up the server…</b> <span className="text-mute">Songs on this device play right away; the rest in a moment.</span></span></span>
+            : <span><b>Offline.</b> <span className="text-mute">Songs on this phone can play; changes are sent when you are back online.</span></span>}
           <span className="flex shrink-0 items-center gap-1">
             <button onClick={() => ctx.reconnect()} className="px-2 py-1 font-semibold text-accent">Try again</button>
             <button onClick={() => setOfflineSmall(true)} aria-label="Close" className="px-2 py-1 text-lg leading-none text-mute hover:text-ink">✕</button>

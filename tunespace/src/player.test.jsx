@@ -7,7 +7,7 @@ const songs = ['A', 'B', 'C', 'D', 'E', 'F'].map((t, i) => ({
   id: i + 1, title: t, artist: 'x', album: 'al', genre: '', duration: 100, audio_url: `/api/songs/${i + 1}/audio`,
   cover_url: null, storage: 'b2', plays: 0,
 }))
-const server = vi.hoisted(() => ({ dup: null, playlists: [], calls: [], offline: false }))
+const server = vi.hoisted(() => ({ dup: null, playlists: [], calls: [], offline: false, asleep: null }))
 vi.mock('./api', () => {
   const down = () => { if (server.offline) throw new Error('server not reachable') }
   const api = {
@@ -23,7 +23,7 @@ vi.mock('./api', () => {
     del: async () => ({}), patch: async () => ({}), send: async () => ({}),
     upload: async (p) => { server.calls.push(['upload', p]); return {} },
   }
-  for (const k of Object.keys(api)) { const f = api[k]; api[k] = async (...a) => { down(); return f(...a) } }
+  for (const k of Object.keys(api)) { const f = api[k]; api[k] = async (...a) => { if (server.asleep) await server.asleep; down(); return f(...a) } }
   return { API_ORIGIN: 'http://api', mediaUrl: (u) => u + '?mt=1', getAuth: () => ({ token: 't' }), saveAuth: () => {}, api }
 })
 
@@ -78,7 +78,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); removeFakeCaches() })
 beforeEach(async () => {
   localStorage.clear(); resetMemory(); audios = []; hidden = false; failing = () => false
   ua = 'Mozilla/5.0 (Linux; Android 10; K) Chrome/157 Mobile'
-  server.dup = null; server.calls = []; server.playlists = []; server.offline = false
+  server.dup = null; server.calls = []; server.playlists = []; server.offline = false; server.asleep = null
   globalThis.fetch.mockClear()
   render(<PlayerProvider><Grab /></PlayerProvider>)
   await wait(30)
@@ -425,5 +425,59 @@ describe('offline', () => {
     expect(ctx.pinned.has(5)).toBe(true)
     await act(async () => { ctx.removeListDownload('playlist:7') })
     expect(ctx.pinned.size).toBe(0)
+  })
+})
+
+describe('opening while the server wakes up', () => {
+  let wake
+  beforeEach(() => {
+    installFakeCaches()
+    globalThis.fetch = vi.fn(async (u) => ({ ok: true, blob: async () => new Blob([String(u)], { type: 'audio/mpeg' }) }))
+  })
+  // Use the app once (library saved, songs B and D stored, last on B), then open it with the server asleep.
+  const openWhileAsleep = async () => {
+    server.playlists = [{ id: 7, name: 'Trip', song_ids: [1, 2] }]
+    cleanup(); audios = []
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(30)
+    await act(async () => { ctx.download([S('B'), S('D')]) }); await wait(100)
+    await act(async () => { ctx.play(S('B'), ctx.songs) }); await wait(20)
+    await act(async () => { ctx.toggle() }) // paused on B
+    await wait(900) // library and player state saved
+    cleanup(); audios = []
+    server.asleep = new Promise((r) => { wake = r })
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(50)
+  }
+
+  it('the saved library shows at once, and a stored song plays from the device straight away', async () => {
+    await openWhileAsleep()
+    expect(ctx.connecting).toBe(true)
+    expect(ctx.songs.map((s) => s.title)).toEqual(['A', 'B', 'C', 'D', 'E', 'F'])
+    expect(ctx.playlists[0].name).toBe('Trip')
+    expect(ctx.current.title).toBe('B')
+    expect(main().getAttribute('src')).toMatch(/^blob:/) // from the device, not waiting for the server
+    await act(async () => { ctx.toggle() }); await wait(20)
+    expect(ctx.playing).toBe(true)
+    await act(async () => { ctx.play(S('A'), ctx.songs) }) // not stored: must wait for the server
+    expect(ctx.current.title).toBe('B'); expect(ctx.toast).toMatch(/not on this phone/)
+  })
+
+  it('when the server wakes up, everything becomes available without interrupting the song', async () => {
+    await openWhileAsleep()
+    await act(async () => { ctx.toggle() }); await wait(20)
+    const src = main().getAttribute('src')
+    await act(async () => { ctx.toggleFav(4) }) // made while the server is asleep
+    await act(async () => { wake(); server.asleep = null }); await wait(100)
+    expect(ctx.connecting).toBe(false); expect(ctx.online).toBe(true)
+    expect(ctx.playing).toBe(true); expect(main().getAttribute('src')).toBe(src) // same song, still playing
+    expect(server.calls.some(([m, p]) => m === 'put' && p === '/favourites/4')).toBe(true) // the change was sent
+    await act(async () => { ctx.play(S('A'), ctx.songs) }); await wait(20)
+    expect(ctx.current.title).toBe('A') // other songs play now
+  })
+
+  it('with no internet at all it shows Offline instead of "waking up"', async () => {
+    await openWhileAsleep()
+    server.offline = true
+    await act(async () => { wake(); server.asleep = null }); await wait(50)
+    expect(ctx.connecting).toBe(false); expect(ctx.online).toBe(false)
   })
 })

@@ -17,7 +17,9 @@ function Gate() {
   const [needsCode, setNeedsCode] = useState(false)
 
   const check = useCallback(async () => {
-    setState('loading')
+    // Used before on this device: open at once with the saved library; the login is confirmed in the background
+    // (an expired login still leads to the login screen as soon as the server answers).
+    setState(hasAuth() && hasLibrary() ? 'ready' : 'loading')
     try {
       const { setup_needed, setup_code_required } = await api.get('/auth/status')
       setNeedsCode(!!setup_code_required)
