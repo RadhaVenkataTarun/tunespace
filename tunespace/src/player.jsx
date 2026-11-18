@@ -1076,6 +1076,16 @@ export function PlayerProvider({ children }) {
         loaded.current = true
         markOnline(false)
         restore(lib.songs)
+        // The song you were last on may not be on this phone: start ready at one that is.
+        const { queue: q, index: i } = live.current
+        if (!isCached(q[i]?.id)) {
+          const inQueue = q.findIndex((x) => isCached(x.id))
+          if (inQueue >= 0) cue(q, inQueue)
+          else {
+            const onPhone = lib.songs.filter((x) => isCached(x.id))
+            if (onPhone.length) { base.current = onPhone; cue(onPhone, 0) }
+          }
+        }
         log('offline', `opened with the library saved on this phone (${cachedIds().length} songs can play)`)
       })
   }, [])

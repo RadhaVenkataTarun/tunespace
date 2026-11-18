@@ -354,6 +354,20 @@ describe('offline', () => {
     expect(ctx.current.title).toBe('B'); expect(ctx.playing).toBe(true) // goes round and round
   })
 
+  it('opening offline: the song you were last on is replaced by one on the phone', async () => {
+    server.playlists = []
+    cleanup(); audios = []
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(30)
+    await act(async () => { ctx.download([S('C'), S('E')]) }); await wait(100)
+    await act(async () => { ctx.play(S('F'), ctx.songs) }); await wait(900) // last on F, which is not on the phone
+    cleanup(); audios = []; server.offline = true
+    render(<PlayerProvider><Grab /></PlayerProvider>); await wait(80)
+    expect(['C', 'E']).toContain(ctx.current.title)
+    expect(ctx.playing).toBe(false)
+    await act(async () => { ctx.toggle() }); await wait(20)
+    expect(ctx.playing).toBe(true); expect(main().getAttribute('src')).toMatch(/^blob:/)
+  })
+
   it('online too: when a list ends, it waits at its first song', async () => {
     await act(async () => { ctx.play(S('F'), ctx.songs) }); await wait(20)
     await finish(); await wait(20)

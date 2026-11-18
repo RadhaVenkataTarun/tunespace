@@ -19,6 +19,33 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 input[type="range"] { accent-color: var(--color-accent); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
+/* ---------- Search box: black, with a soft light that glides once around the border the first time it is tapped
+   after the app opens (the app adds .ts-glow-run for that one time; afterwards the box stays plain) ---------- */
+@property --ts-angle { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+.ts-glow {
+  position: relative; isolation: isolate; background: #000;
+  box-shadow: inset 0 0 0 1px var(--color-line); /* thin outline, so the black box is visible */
+}
+.ts-glow::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 2px; pointer-events: none; opacity: 0;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  background: conic-gradient(from var(--ts-angle),
+    transparent 0deg 170deg, rgb(96 165 250 / .25) 230deg, rgb(96 165 250 / .7) 280deg,
+    #9d8cff 315deg, #f0abfc 340deg, #ffffff 356deg, transparent 360deg);
+}
+.ts-glow.ts-glow-run::before { animation: ts-orbit 2.8s cubic-bezier(.65, 0, .35, 1) forwards; }
+/* the text field inside is completely plain: no box, border or highlight of its own */
+.ts-glow input, .ts-glow input:focus, .ts-glow input:focus-visible {
+  outline: none; border: 0; box-shadow: none; background: transparent; -webkit-appearance: none; appearance: none;
+}
+@keyframes ts-orbit {
+  0% { --ts-angle: 0deg; opacity: 0; }
+  15% { opacity: 1; }
+  75% { opacity: 1; }
+  100% { --ts-angle: 360deg; opacity: 0; }
+}
+
 /* ---------- Opening animation: 3D "equalizer" logo reveal (pure CSS, no libraries) ---------- */
 .intro {
   position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; overflow: hidden; perspective: 900px;

@@ -10,6 +10,7 @@ import AddSongs from './components/AddSongs'
 import Cover from './components/Cover'
 import SongList from './components/SongList'
 import InstallApp from './components/InstallApp'
+import { useGlowOnce } from './components/SearchBar'
 
 const Title = ({ children, sub }) => (
   <header className="mb-6">
@@ -110,6 +111,7 @@ export function MyLibrary({ ctx }) {
   const [sort, setSort] = useState(() => { try { return SORTS[localStorage.getItem(SORT_KEY)] ? localStorage.getItem(SORT_KEY) : 'newest' } catch { return 'newest' } })
   const changeSort = (v) => { setSort(v); try { localStorage.setItem(SORT_KEY, v) } catch {} }
   const genres = ['All', ...new Set(songs.map((s) => s.genre))]
+  const glow = useGlowOnce()
   const [phoneOnly, setPhoneOnly] = useState(false)
   const onPhone = phoneOnly || ctx.online === false
   const searching = q.trim() !== ''
@@ -124,7 +126,7 @@ export function MyLibrary({ ctx }) {
           <Link key={to} to={to} className="rounded-full border border-line px-3 py-1.5 text-sm font-semibold">{l}</Link>
         ))}
       </div>
-      <label className="flex items-center gap-2 rounded-full bg-raised px-4 py-2.5 mb-4 max-w-md">
+      <label onFocus={glow.onFocus} className={`${glow.glowClass} flex items-center gap-2 rounded-full px-4 py-2.5 mb-4 max-w-md`}>
         <Search size={18} className="text-mute" />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search songs, artists, albums" className="w-full bg-transparent outline-none placeholder:text-mute" />
       </label>
