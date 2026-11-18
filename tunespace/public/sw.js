@@ -2,7 +2,7 @@
 // opens without internet, and makes it installable.
 // It never touches the API, songs or pictures. Songs you listened to or downloaded are kept separately by the app,
 // in 'tunespace-songs-*'; this file never deletes them.
-const CACHE = 'tunespace-shell-v3' // change the number to force everyone to refresh the cached app files
+const CACHE = 'tunespace-shell-v3' // (v3 kept on purpose: the stored files stay valid) // change the number to force everyone to refresh the cached app files
 const FIXED = ['/manifest.webmanifest', '/favicon.svg', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png']
 
 // The design and program files a page needs (their names change with every new version of the app).
@@ -43,16 +43,15 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url)
   if (req.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return
 
-  // Opening the app: the newest version when online (stored with its files for next time), the stored copy offline.
+  // Opening the app: the stored copy straight away (no waiting for the internet, so the phone's launch screen
+  // disappears sooner), while the newest version is fetched in the background and stored for the next opening.
   if (req.mode === 'navigate') {
-    e.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok) e.waitUntil(storeApp(res.clone()).catch(() => {}))
-          return res
-        })
-        .catch(async () => (await caches.match('/')) || Response.error())
-    )
+    const update = fetch(req).then(async (res) => {
+      if (res.ok) await storeApp(res.clone())
+      return res
+    })
+    e.waitUntil(update.catch(() => {}))
+    e.respondWith(caches.match('/').then((stored) => stored || update).catch(() => Response.error()))
     return
   }
 
