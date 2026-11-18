@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Routes, Route } from 'react-router-dom'
-import Sidebar from './components/Sidebar'
+import { Routes, Route, Link, NavLink, useLocation } from 'react-router-dom'
+import { House, AudioLines } from 'lucide-react'
 import BottomNav from './components/BottomNav'
+import LibraryPanel from './components/LibraryPanel'
+import NowPlayingPanel from './components/NowPlayingPanel'
+import { getAuth } from './api'
 import PlayerBar from './components/PlayerBar'
 import QueuePanel from './components/QueuePanel'
 import EditSong from './components/EditSong'
@@ -14,18 +17,46 @@ export default function App() {
   const ctx = usePlayer()
   const [offline, setOffline] = useState(!navigator.onLine)
   const [offlineSmall, setOfflineSmall] = useState(false) // the Offline bar was closed: show only a small tag
+  const { pathname } = useLocation()
+  const [side, setSide] = useState(() => { try { return localStorage.getItem('tunespace_side') !== 'off' } catch { return true } })
+  const toggleSide = () => setSide((v) => { try { localStorage.setItem('tunespace_side', v ? 'off' : 'on') } catch {} return !v })
+  const user = getAuth()?.username || ''
+  const showSide = side && ctx.current?.id && ctx.queue.length > 0
   useEffect(() => {
     const on = () => setOffline(false), off = () => setOffline(true)
     window.addEventListener('online', on); window.addEventListener('offline', off)
     return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off) }
   }, [])
   return (
-    <div className="h-dvh flex">
-      <Sidebar />
-      <div className="flex min-w-0 flex-1 flex-col">
-      <SearchBar />
-      <main className="flex-1 overflow-y-auto px-4 md:px-8 pb-64 md:pb-32 pt-2">
+    <div className="h-dvh flex flex-col md:bg-black md:pb-24">
+      {/* top bar (computer): logo, home, search, settings */}
+      <header className="hidden md:grid shrink-0 grid-cols-[1fr_minmax(0,36rem)_1fr] items-center gap-3 px-4 py-2">
+        <Link to="/" className="flex items-center gap-2 text-lg font-extrabold tracking-tight">
+          <span className="grid h-9 w-9 place-items-center rounded-xl bg-accent text-bg"><AudioLines size={20} /></span> TuneSpace
+        </Link>
+        <div className="flex items-center gap-2">
+          <NavLink to="/" end aria-label="Home" title="Home"
+            className={({ isActive }) => `grid h-12 w-12 shrink-0 place-items-center rounded-full bg-raised hover:bg-line ${isActive ? 'text-ink' : 'text-mute'}`}>
+            <House size={22} />
+          </NavLink>
+          <div className="min-w-0 flex-1"><SearchBar bare /></div>
+        </div>
+        <div className="flex justify-end">
+          <NavLink to="/settings" aria-label="Settings" title="Settings"
+            className={({ isActive }) => `grid h-10 w-10 place-items-center rounded-full bg-accent text-base font-extrabold text-bg ring-offset-2 ring-offset-black ${isActive ? 'ring-2 ring-ink' : ''}`}>
+            {user[0]?.toUpperCase() || 'T'}
+          </NavLink>
+        </div>
+      </header>
+      {pathname === '/search' && <div className="md:hidden"><SearchBar /></div>}
+
+      <div className="flex min-h-0 flex-1 gap-2 md:px-2 md:pb-2">
+      <aside className="hidden md:flex w-72 lg:w-80 shrink-0 flex-col overflow-hidden rounded-xl bg-surface">
+        <LibraryPanel ctx={ctx} />
+      </aside>
+      <main className={`min-w-0 flex-1 overflow-y-auto md:rounded-xl md:bg-surface ${pathname === '/your-library' ? 'flex flex-col md:px-0 md:pt-0' : 'px-4 md:px-8 pb-64 md:pb-10 pt-[max(1rem,env(safe-area-inset-top))] md:pt-4'}`}>
         <Routes>
+          <Route path="/your-library" element={<LibraryPanel ctx={ctx} mobile />} />
           <Route path="/" element={<Home ctx={ctx} />} />
           <Route path="/search" element={<SearchPage ctx={ctx} />} />
           <Route path="/library" element={<MyLibrary ctx={ctx} />} />
@@ -38,6 +69,11 @@ export default function App() {
           <Route path="/settings" element={<SettingsPage ctx={ctx} />} />
         </Routes>
       </main>
+      {showSide && (
+        <aside className="hidden xl:flex w-80 2xl:w-96 shrink-0 flex-col overflow-hidden rounded-xl bg-surface">
+          <NowPlayingPanel ctx={ctx} onClose={toggleSide} />
+        </aside>
+      )}
       </div>
       {(offline || (!ctx.online && ctx.songs.length > 0)) && (offlineSmall ? (
         <button onClick={() => setOfflineSmall(false)} aria-label="Offline: show details"
@@ -75,8 +111,8 @@ export default function App() {
       {ctx.queueOpen && <QueuePanel ctx={ctx} />}
       {ctx.editing && <EditSong key={ctx.editing.id} ctx={ctx} />}
       {ctx.nowOpen && <NowPlaying ctx={ctx} />}
-      <PlayerBar ctx={ctx} />
-      <BottomNav />
+      <PlayerBar ctx={ctx} sideOpen={!!showSide} onToggleSide={toggleSide} />
+      <BottomNav ctx={ctx} />
     </div>
   )
 }

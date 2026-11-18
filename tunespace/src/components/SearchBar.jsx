@@ -19,7 +19,7 @@ export function useGlowOnce() {
 }
 
 // Search box pinned at the top of every page. It sits OUTSIDE the scrolling area, so it never moves.
-export default function SearchBar() {
+export default function SearchBar({ bare = false }) {
   const nav = useNavigate()
   const { pathname } = useLocation()
   const [params] = useSearchParams()
@@ -28,8 +28,7 @@ export default function SearchBar() {
 
   const { glowClass, onFocus } = useGlowOnce()
   const change = (v) => nav(v ? `/search?q=${encodeURIComponent(v)}` : '/search', { replace: onSearch })
-  return (
-    <div className="shrink-0 bg-bg px-4 md:px-8 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]">
+  const box = (
       <label onFocus={onFocus} className={`${glowClass} flex max-w-xl items-center gap-3 rounded-full px-4 py-3`}>
         <Search size={20} className="shrink-0 text-mute" />
         <input
@@ -39,6 +38,7 @@ export default function SearchBar() {
         />
         {q && <button onClick={() => change('')} aria-label="Clear search" className="text-mute hover:text-ink"><X size={18} /></button>}
       </label>
-    </div>
   )
+  if (bare) return box
+  return <div className="shrink-0 bg-bg px-4 md:px-8 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))]">{box}</div>
 }

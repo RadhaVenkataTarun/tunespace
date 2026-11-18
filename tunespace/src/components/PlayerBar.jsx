@@ -1,10 +1,10 @@
-import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1, Volume2, Heart, ListMusic } from 'lucide-react'
+import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat, Repeat1, Volume2, Heart, ListMusic, PanelRight } from 'lucide-react'
 import Cover from './Cover'
 import Tip from './Tip'
 import SleepTimer from './SleepTimer'
 import { fmt } from '../data'
 
-export default function PlayerBar({ ctx }) {
+export default function PlayerBar({ ctx, sideOpen, onToggleSide }) {
   const { current: s, playing, favs, toggleFav, time, duration, volume, shuffle, repeat, queueOpen, queue, buffering } = ctx
   const dur = duration || s.dur
   const fav = favs.has(s.id)
@@ -59,6 +59,10 @@ export default function PlayerBar({ ctx }) {
 
         <div className="flex w-1/4 items-center justify-end gap-2 text-mute">
           <SleepTimer ctx={ctx} up />
+          {onToggleSide && (
+            <button onClick={onToggleSide} aria-pressed={sideOpen} aria-label={sideOpen ? 'Hide the now playing panel' : 'Show the now playing panel'} title="Now playing panel"
+              className={`hidden p-2 xl:inline-flex ${sideOpen ? 'text-accent' : 'text-mute hover:text-ink'}`}><PanelRight size={20} /></button>
+          )}
           <Tip label={`${queueOpen ? 'Hide' : 'Show'} queue (${queue.length} song${queue.length === 1 ? '' : 's'})`}>
             <button onClick={() => ctx.setQueueOpen(!queueOpen)} aria-label="Queue" aria-pressed={queueOpen} className={queueOpen ? on : btn}><ListMusic size={20} /></button>
           </Tip>

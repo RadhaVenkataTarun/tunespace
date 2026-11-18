@@ -11,6 +11,7 @@ import Cover from './components/Cover'
 import SongList from './components/SongList'
 import InstallApp from './components/InstallApp'
 import { useGlowOnce } from './components/SearchBar'
+import PlaylistCover from './components/PlaylistCover'
 
 const Title = ({ children, sub }) => (
   <header className="mb-6">
@@ -72,6 +73,34 @@ function DownloadListButton({ ctx, listKey, list }) {
 
 const Grid = ({ children }) => <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">{children}</div>
 
+// Liked Songs and your playlists as tiles (the ones you played last first), like the top of Spotify's home page.
+function PlaylistTiles({ ctx }) {
+  const nav = useNavigate()
+  const byId = new Map(ctx.songs.map((s) => [s.id, s]))
+  const rank = new Map(ctx.recent.map((s, n) => [s.id, n]))
+  const lists = ctx.playlists.map((p) => {
+    const list = p.song_ids.map((id) => byId.get(id)).filter(Boolean)
+    return { p, list, played: Math.min(...list.map((s) => rank.get(s.id) ?? Infinity), Infinity) }
+  }).sort((a, b) => a.played - b.played || b.p.id - a.p.id)
+  const liked = ctx.songs.filter((s) => ctx.favs.has(s.id))
+  const tile = 'flex items-center gap-3 overflow-hidden rounded-md bg-raised/70 pr-3 text-left transition-colors hover:bg-line'
+  if (!lists.length && !liked.length) return <Empty>Your playlists show here. Use Create to make one.</Empty>
+  return (
+    <div className="grid grid-cols-2 gap-2 lg:grid-cols-3 2xl:grid-cols-4">
+      <button onClick={() => nav('/favourites')} className={tile}>
+        <PlaylistCover liked className="h-14 w-14 rounded-none! md:h-16 md:w-16" />
+        <span className="line-clamp-2 text-sm font-bold md:text-base">Liked Songs</span>
+      </button>
+      {lists.slice(0, 7).map(({ p, list }) => (
+        <button key={p.id} onClick={() => nav(`/playlists/${p.id}`)} className={tile}>
+          <PlaylistCover songs={list} className="h-14 w-14 rounded-none! md:h-16 md:w-16" />
+          <span className="line-clamp-2 text-sm font-bold md:text-base">{p.name}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function Home({ ctx }) {
   const { songs } = ctx
   const h = new Date().getHours()
@@ -88,12 +117,8 @@ export function Home({ ctx }) {
           </button>
         ))}
       </div>
-      <H2>Albums for you</H2>
-      <Grid>
-        {groupBy(songs, 'album').map(({ name, list }) => (
-          <Card key={name} hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={list[0].artist} onClick={() => ctx.play(list[0], list)} />
-        ))}
-      </Grid>
+      <H2>Your playlists</H2>
+      <PlaylistTiles ctx={ctx} />
       <H2>Recently added</H2>
       <SongList list={recentlyAdded(songs, 5)} ctx={ctx} />
       <H2>Most played</H2>
