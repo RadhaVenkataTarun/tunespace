@@ -18,6 +18,20 @@
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" /></noscript>
   </head>
   <body style="margin:0;background:#121214;color:#f4f4f6;font-family:Manrope,system-ui,sans-serif">
+    <!-- Opening animation. It lives in the page itself (pure CSS), so it is the very first thing drawn: the phone's own
+         launch screen closes sooner, and the app loads underneath while it plays. Removes itself after about 3 s; a tap skips it.
+         Switched off in Settings (Opening animation) or when the device asks for less motion. -->
+    <div id="intro" class="intro" aria-hidden="true" style="display:none"><div class="intro-stage"><div class="intro-glow"></div><div class="intro-bars"><div class="intro-bar" style="height:70px;--i:0"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:125px;--i:1"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:170px;--i:2"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:135px;--i:3"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:95px;--i:4"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:60px;--i:5"><i class="f"></i><i class="r"></i><i class="t"></i></div></div><div class="intro-word"><span style="--i:0">T</span><span style="--i:1">u</span><span style="--i:2">n</span><span style="--i:3">e</span><span style="--i:4">S</span><span style="--i:5">p</span><span style="--i:6">a</span><span style="--i:7">c</span><span style="--i:8">e</span></div></div></div>
+    <script>
+      (function () {
+        var el = document.getElementById('intro')
+        try { if (localStorage.getItem('tunespace_intro') === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches) { el.remove(); return } } catch (e) {}
+        el.style.display = ''
+        var done = function () { if (el.parentNode) el.parentNode.removeChild(el) }
+        el.addEventListener('click', done)
+        setTimeout(done, 3100)
+      })()
+    </script>
     <!-- Replaced by the app as soon as it starts. Only appears if the app's files could not load (for example offline
          right after an update), so the screen is never just blank. -->
     <div id="root"><p style="max-width:22rem;margin:30vh auto 0;padding:0 1.5rem;text-align:center;line-height:1.5;opacity:0;animation:tsShow .3s 4s forwards">

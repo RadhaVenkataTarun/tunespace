@@ -121,6 +121,8 @@ const playerState = (a) => {
 }
 const setSessionState = (state) => { try { if (navigator.mediaSession) navigator.mediaSession.playbackState = state } catch {} }
 
+const appReadyAt = typeof performance !== 'undefined' ? performance.now() : 0 // when the app's program started
+
 export function PlayerProvider({ children }) {
   // ONE audio player for the whole app. Phones keep the lock-screen controls and background playback alive best this way.
   const [audio] = useState(() => {
@@ -1074,6 +1076,18 @@ export function PlayerProvider({ children }) {
     window.addEventListener('online', tryAgain)
     const id = setInterval(tryAgain, 30000) // the phone may say "online" while the server is still unreachable
     return () => { window.removeEventListener('online', tryAgain); clearInterval(id) }
+  }, [])
+
+  // How long starting took on this device (in the Playback log), to tell the app's part from the phone's.
+  useEffect(() => {
+    const id = setTimeout(() => {
+      try {
+        const nav = performance.getEntriesByType('navigation')[0]
+        const first = performance.getEntriesByName('first-contentful-paint')[0]
+        log('startup', `page ready at ${Math.round(nav?.responseEnd ?? 0)} ms, first picture at ${first ? Math.round(first.startTime) : '?'} ms, app ready at ${Math.round(appReadyAt)} ms (counted from when Chrome began opening the page; Android starting Chrome comes before that)`)
+      } catch {}
+    }, 2000)
+    return () => clearTimeout(id)
   }, [])
 
   // Opening the app: show the library saved on this device at once (stored songs play straight away), and fetch
