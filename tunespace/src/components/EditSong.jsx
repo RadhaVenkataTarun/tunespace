@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ImagePlus, X } from 'lucide-react'
 import Cover from './Cover'
+import { useBackStep } from '../backstep'
 
 // Shrinks the chosen picture in the browser so uploads stay small and fast.
 export async function resize(file, max = 600) {
@@ -20,6 +21,7 @@ export default function EditSong({ ctx }) {
   const [preview, setPreview] = useState(null)
   const [wholeAlbum, setWholeAlbum] = useState(true)
   const [busy, setBusy] = useState(false)
+  useBackStep(true, () => ctx.setEditing(null)) // back closes the edit window
   const [error, setError] = useState('')
   const close = () => ctx.setEditing(null)
 

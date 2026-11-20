@@ -41,6 +41,8 @@ class DbSync:
             self._dirty.wait()
             time.sleep(DELAY)
             self._dirty.clear()
+            if not config.db_sync_enabled():  # switched off meanwhile: do nothing
+                continue
             if not self.push():
                 time.sleep(RETRY)
                 self._dirty.set()

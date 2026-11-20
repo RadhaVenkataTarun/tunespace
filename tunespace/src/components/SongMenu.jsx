@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MoreHorizontal, Check, Plus, Pencil, Trash2, ListStart, ListEnd, X, ArrowDownCircle, CircleSlash } from 'lucide-react'
 import Cover from './Cover'
+import { useBackStep } from '../backstep'
 
 // Phones get a panel that slides up from the bottom (always fully visible);
 // computers get a small dropdown next to the button.
@@ -12,6 +13,7 @@ export default function SongMenu({ song, ctx }) {
   const [open, setOpen] = useState(false)
   const [wide, setWide] = useState(isWide)
   const button = useRef(null)
+  useBackStep(open && !wide, () => setOpen(false)) // phone: back closes the menu panel
   const menu = useRef(null)
 
   useEffect(() => {

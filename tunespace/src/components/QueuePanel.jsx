@@ -1,10 +1,12 @@
 import { X, Trash2, ChevronUp, ChevronDown } from 'lucide-react'
 import Cover from './Cover'
 import Tip from './Tip'
+import { useBackStep } from '../backstep'
 
 // The queue: the song playing now, the songs you queued (in your order), then the rest of the list.
 export default function QueuePanel({ ctx }) {
   const { queue, index, jump, removeAt, clearUpcoming, clearQueued, moveQueued, setQueueOpen, repeat } = ctx
+  useBackStep(true, () => setQueueOpen(false)) // back closes the queue
   const cur = queue[index]
   let end = index + 1
   while (end < queue.length && queue[end].queued) end++

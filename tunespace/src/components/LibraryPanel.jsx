@@ -7,6 +7,7 @@ import { albumGroups, artistGroups } from '../data'
 import Cover from './Cover'
 import PlaylistCover from './PlaylistCover'
 import CreateMenu from './CreateMenu'
+import { useBackStep } from '../backstep'
 import { DRAG_TYPE } from './SongList'
 
 const SORTS = { recents: 'Recents', added: 'Recently added', name: 'Alphabetical' }
@@ -23,6 +24,7 @@ export default function LibraryPanel({ ctx, mobile = false }) {
   const [sort, setSort] = useState(() => { try { return SORTS[localStorage.getItem(SORT_KEY)] ? localStorage.getItem(SORT_KEY) : 'recents' } catch { return 'recents' } })
   const [sortOpen, setSortOpen] = useState(false)
   const [creating, setCreating] = useState(false)
+  useBackStep(mobile && creating, () => setCreating(false))
   const [dropOn, setDropOn] = useState(null) // the playlist a dragged song is held over
   const createBtn = useRef(null)
   useEffect(() => { if (!finding) setQ('') }, [finding])

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { NavLink } from 'react-router-dom'
 import { House, Search, LibraryBig, Plus, Settings } from 'lucide-react'
 import CreateMenu from './CreateMenu'
+import { useBackStep } from '../backstep'
 
 const tabs = [
   { to: '/', label: 'Home', icon: House },
@@ -13,6 +14,7 @@ const tabs = [
 // Phone navigation at the bottom of the screen.
 export default function BottomNav({ ctx }) {
   const [creating, setCreating] = useState(false)
+  useBackStep(creating, () => setCreating(false))
   const item = 'flex-1 flex flex-col items-center gap-0.5 py-2 text-[11px] font-semibold'
   return (
     <>

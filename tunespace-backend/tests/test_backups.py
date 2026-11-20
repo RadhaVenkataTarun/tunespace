@@ -75,3 +75,18 @@ def test_an_unexpected_clean_up_error_does_not_fail_the_backup(monkeypatch):
     monkeypatch.setattr(cloud, "prune_versions", lambda key, keep: 1 / 0)
     make_client()
     assert DbSync().push() is True
+
+
+def test_a_backup_waiting_when_backups_are_switched_off_does_nothing(monkeypatch):
+    # (slow computers: a backup scheduled by one test must not land in the next test's cloud)
+    import time
+    from app import dbsync as dbsync_module
+    s3, cloud = cloud_with(monkeypatch)
+    make_client()
+    monkeypatch.setattr(dbsync_module, "DELAY", 0.2)
+    monkeypatch.setenv("DB_SYNC", "on")
+    sync = DbSync()
+    sync.mark_dirty()
+    monkeypatch.setenv("DB_SYNC", "off")  # switched off before the delay is over
+    time.sleep(0.5)
+    assert versions(s3, DB_KEY) == []

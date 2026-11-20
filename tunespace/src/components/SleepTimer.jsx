@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Moon, Check } from 'lucide-react'
+import { useBackStep } from '../backstep'
 
 const MINUTES = [5, 10, 15, 30, 45, 60, 90]
 const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
@@ -8,6 +9,7 @@ const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 export default function SleepTimer({ ctx, size = 20, className = '', up = false }) {
   const { sleep, sleepLeft, setSleep } = ctx
   const [open, setOpen] = useState(false)
+  useBackStep(open, () => setOpen(false))
   const ref = useRef(null)
   useEffect(() => {
     if (!open) return

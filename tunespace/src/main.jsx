@@ -6,6 +6,7 @@ import AuthScreen from './components/AuthScreen'
 import { PlayerProvider } from './player'
 import { API_ORIGIN, api, getAuth, hasAuth, saveAuth, setLogoutHandler } from './api'
 import { hasLibrary } from './offline'
+import { homeUnderneath } from './backstep'
 import './index.css'
 
 // A hosted copy built without VITE_API_ORIGIN would try to talk to the visitor's own computer.
@@ -79,6 +80,7 @@ function Root() {
   return <Gate /> // (the opening animation is part of index.html, so it starts before the app does)
 }
 
+homeUnderneath() // installed app opened on another page: back goes to Home first
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>

@@ -1,8 +1,8 @@
-"""Play history, listening stats, smart playlists and lyrics."""
+"""Play history, listening stats and smart playlists."""
 import sqlite3
 import time
 
-from app import db, lyrics
+from app import db
 from tests.helpers import make_client
 from tests.test_api import upload
 
@@ -63,70 +63,3 @@ def test_smart_playlists():
     assert sm["on_repeat"] == [rep["id"]]
     assert sm["forgotten"] == [old["id"]]
     assert sm["never_played"] == [new["id"]]
-
-
-def fake_lrclib(monkeypatch, answers):
-    calls = []
-    def fetch(path, params):
-        calls.append((path, params))
-        return answers.get(path)
-    monkeypatch.setattr(lyrics, "fetch_json", fetch)
-    return calls
-
-
-SYNCED = "[00:12.00] hey emayindi\n[00:15.50] premayindi"
-
-
-def test_lyrics_found_and_remembered(monkeypatch):
-    calls = fake_lrclib(monkeypatch, {"get": {"syncedLyrics": SYNCED, "plainLyrics": "hey emayindi\npremayindi"}})
-    c = make_client()
-    s = upload(c, title="Bang Bang :: SenSongsMp3.Co", artist="Gopi Sundar, Haricharan", album="Premam (Telugu)", duration="224").json()
-    r = c.get(f"/api/songs/{s['id']}/lyrics").json()
-    assert r == {"synced": SYNCED, "plain": "hey emayindi\npremayindi", "source": "lrclib"}
-    assert calls[0] == ("get", {"track_name": "Bang Bang", "artist_name": "Gopi Sundar", "album_name": "Premam (Telugu)", "duration": 224})
-    c.get(f"/api/songs/{s['id']}/lyrics")
-    assert len(calls) == 1  # remembered: not looked up again
-
-
-def test_search_fallback_checks_the_length(monkeypatch):
-    calls = fake_lrclib(monkeypatch, {"get": None, "search": [
-        {"duration": 300, "syncedLyrics": "[00:01.00] wrong version"},
-        {"duration": 225, "plainLyrics": "right words"},
-    ]})
-    c = make_client()
-    s = upload(c, title="Bang Bang", artist="Haricharan", duration="224").json()
-    assert c.get(f"/api/songs/{s['id']}/lyrics").json()["plain"] == "right words"
-    assert [p for p, _ in calls] == ["get", "search"]
-
-
-def test_not_found_is_remembered_for_a_while(monkeypatch):
-    calls = fake_lrclib(monkeypatch, {"get": None, "search": []})
-    c = make_client()
-    s = upload(c, title="Rare Song", artist="Someone").json()
-    assert c.get(f"/api/songs/{s['id']}/lyrics").json()["source"] == "none"
-    c.get(f"/api/songs/{s['id']}/lyrics")
-    assert len(calls) == 2  # get + search, once
-    c.get(f"/api/songs/{s['id']}/lyrics", params={"refresh": "true"})
-    assert len(calls) == 4  # asked again on purpose
-
-
-def test_your_own_lyrics(monkeypatch):
-    fake_lrclib(monkeypatch, {"get": None, "search": []})
-    c = make_client()
-    s = upload(c, title="Song").json()
-    r = c.put(f"/api/songs/{s['id']}/lyrics", json={"text": "[00:05.00] first line\n[00:09.20] second line"}).json()
-    assert r["source"] == "you" and r["synced"].startswith("[00:05.00]") and r["plain"] == "first line\nsecond line"
-    assert c.get(f"/api/songs/{s['id']}/lyrics", params={"refresh": "true"}).json()["source"] == "you"  # not lost when nothing is found
-    r = c.put(f"/api/songs/{s['id']}/lyrics", json={"text": "just words\nno times"}).json()
-    assert r == {"synced": None, "plain": "just words\nno times", "source": "you"}
-    assert c.put(f"/api/songs/{s['id']}/lyrics", json={"text": ""}).json()["source"] == "none"
-
-
-def test_lrclib_unreachable_is_not_remembered(monkeypatch):
-    def down(path, params): raise OSError("no connection")
-    monkeypatch.setattr(lyrics, "fetch_json", down)
-    c = make_client()
-    s = upload(c, title="Song", artist="X").json()
-    assert c.get(f"/api/songs/{s['id']}/lyrics").json()["source"] == "error"
-    calls = fake_lrclib(monkeypatch, {"get": {"plainLyrics": "words"}})
-    assert c.get(f"/api/songs/{s['id']}/lyrics").json()["plain"] == "words"  # tried again next time

@@ -7,6 +7,7 @@ import NowPlayingPanel from './components/NowPlayingPanel'
 import { getAuth } from './api'
 
 import { SelectionProvider, useSelection } from './selection'
+import { useBackStep } from './backstep'
 import SelectionBar from './components/SelectionBar'
 import { useShortcuts, ShortcutsHelp } from './components/Shortcuts'
 import PlayerBar from './components/PlayerBar'
@@ -32,6 +33,7 @@ function Shell() {
   const showSide = side && ctx.current?.id && ctx.queue.length > 0
   const sel = useSelection()
   useEffect(() => { sel.clear() }, [pathname]) // a new page starts with nothing selected
+  useBackStep(sel.on, () => sel.clear()) // back stops selecting
   const [help, setHelp] = useState(false)
   const [updateReady, setUpdateReady] = useState(false)
   useEffect(() => {

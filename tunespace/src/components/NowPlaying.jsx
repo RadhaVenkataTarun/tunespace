@@ -1,7 +1,6 @@
-import { useState } from 'react'
-import { ChevronDown, ListMusic, Heart, Shuffle, Repeat, Repeat1, SkipBack, SkipForward, Play, Pause, MicVocal } from 'lucide-react'
-import Lyrics from './Lyrics'
+import { ChevronDown, ListMusic, Heart, Shuffle, Repeat, Repeat1, SkipBack, SkipForward, Play, Pause } from 'lucide-react'
 import Cover from './Cover'
+import { useBackStep } from '../backstep'
 import SleepTimer from './SleepTimer'
 import { fmt } from '../data'
 
@@ -12,26 +11,21 @@ export default function NowPlaying({ ctx }) {
   const fav = favs.has(s.id)
   const RepeatIcon = repeat === 'one' ? Repeat1 : Repeat
   const side = (active) => `p-3 ${active ? 'text-accent' : 'text-mute'}`
-  const [words, setWords] = useState(false) // show the lyrics instead of the picture
+  useBackStep(true, () => ctx.setNowOpen(false)) // back closes the full-screen player
   return (
     <div role="dialog" aria-label="Now playing" className="md:hidden fixed inset-0 z-40 flex flex-col bg-bg px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       <div className="flex items-center justify-between">
         <button onClick={() => ctx.setNowOpen(false)} aria-label="Close the full screen player" className="-ml-2 p-2"><ChevronDown size={28} /></button>
         <p className="text-sm font-semibold text-mute">Now playing</p>
         <div className="-mr-2 flex items-center">
-          <button onClick={() => setWords(!words)} aria-pressed={words} aria-label={words ? 'Show the picture' : 'Show the lyrics'} className={`p-2 ${words ? 'text-accent' : ''}`}><MicVocal size={22} /></button>
           <SleepTimer ctx={ctx} size={22} />
           <button onClick={() => { ctx.setNowOpen(false); ctx.setQueueOpen(true) }} aria-label="Show the queue" className="p-2"><ListMusic size={24} /></button>
         </div>
       </div>
 
-      {words ? (
-        <Lyrics ctx={ctx} song={s} big className="flex min-h-0 flex-1 flex-col py-4" />
-      ) : (
-        <div className="flex min-h-0 flex-1 items-center justify-center py-4">
-          <Cover hue={s.hue} src={s.cover} className="aspect-square w-full max-w-[min(100%,42vh)] shadow-2xl" />
-        </div>
-      )}
+      <div className="flex min-h-0 flex-1 items-center justify-center py-4">
+        <Cover hue={s.hue} src={s.cover} className="aspect-square w-full max-w-[min(100%,42vh)] shadow-2xl" />
+      </div>
 
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">

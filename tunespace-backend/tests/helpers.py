@@ -3,6 +3,7 @@ import shutil
 from fastapi.testclient import TestClient
 
 from app import db, storage
+from app.dbsync import dbsync
 from app.main import app
 from app.routers import auth as auth_router
 
@@ -13,6 +14,7 @@ def make_client():
     db.init_db()
     auth_router.FAILS.clear()
     storage._usage.update(at=None, data=None)  # forget the last cloud measurement
+    dbsync._dirty.clear()  # no backup from an earlier test may still be waiting
     c = TestClient(app)
     r = c.post("/api/auth/setup", json={"username": "owner", "password": "correct horse"})
     c.headers["Authorization"] = "Bearer " + r.json()["token"]

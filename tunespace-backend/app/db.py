@@ -42,11 +42,6 @@ CREATE TABLE IF NOT EXISTS plays (
   id INTEGER PRIMARY KEY AUTOINCREMENT, song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE, played_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS plays_time ON plays (played_at);
--- lyrics found online (LRCLIB) or typed in by you; source = 'lrclib', 'you' or 'none' (looked up, not found)
-CREATE TABLE IF NOT EXISTS lyrics (
-  song_id INTEGER PRIMARY KEY REFERENCES songs(id) ON DELETE CASCADE,
-  synced TEXT, plain TEXT, source TEXT NOT NULL, fetched_at REAL NOT NULL
-);
 """
 
 

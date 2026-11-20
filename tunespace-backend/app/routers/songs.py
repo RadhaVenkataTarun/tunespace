@@ -10,9 +10,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import config, covers, storage
-from .. import lyrics as lyrics_mod
 from ..names import clean, cleaned_fields, comparable_title, split_artists
-from pydantic import BaseModel, Field
 from .. import db as database
 from ..auth import require_media
 from ..db import get_db
@@ -137,26 +135,6 @@ def clean_names(apply: bool = False, db=Depends(get_db)):
                 sets = ", ".join(f"{k} = ?" for k in new)  # keys come from a fixed list in names.py
                 db.execute(f"UPDATE songs SET {sets} WHERE id = ?", (*new.values(), r["id"]))
     return {"applied": apply, "songs": len(changes), "changes": changes}
-
-
-class LyricsIn(BaseModel):
-    text: str = Field(default="", max_length=50_000)  # plain lines, or synced lines like "[01:23.45] words"
-
-
-@router.get("/{song_id}/lyrics")
-def get_lyrics(song_id: int, refresh: bool = False, db=Depends(get_db)):
-    """The song's lyrics: remembered, or looked up on LRCLIB the first time. source: lrclib, you, none or error."""
-    return lyrics_mod.for_song(db, dict(get_row_or_404(db, song_id)), refresh=refresh)
-
-
-@router.put("/{song_id}/lyrics")
-def put_lyrics(song_id: int, body: LyricsIn, db=Depends(get_db)):
-    """Your own lyrics for a song (plain, or with [mm:ss] times to follow along). Empty text removes them."""
-    get_row_or_404(db, song_id)
-    if not body.text.strip():
-        db.execute("DELETE FROM lyrics WHERE song_id = ?", (song_id,))
-        return {"synced": None, "plain": None, "source": "none"}
-    return lyrics_mod.save_own(db, song_id, body.text)
 
 
 @router.post("/{song_id}/played")

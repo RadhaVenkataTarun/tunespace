@@ -195,14 +195,6 @@ export function Home({ ctx }) {
     <>
       <Title>{hello}</Title>
       <AddSongs ctx={ctx} />
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-        {songs.slice(0, 6).map((s) => (
-          <button key={s.id} onClick={() => ctx.play(s)} className="flex items-center gap-3 rounded-lg bg-surface hover:bg-raised transition-colors overflow-hidden text-left pr-3">
-            <Cover hue={s.hue} src={s.cover} className="w-16 h-16 rounded-none" />
-            <span className="truncate font-bold">{s.title}</span>
-          </button>
-        ))}
-      </div>
       <H2>Your playlists</H2>
       <PlaylistTiles ctx={ctx} />
       <JumpBackIn ctx={ctx} />
