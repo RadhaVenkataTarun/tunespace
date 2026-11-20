@@ -7,13 +7,14 @@ import NowPlayingPanel from './components/NowPlayingPanel'
 import { getAuth } from './api'
 import { SelectionProvider, useSelection } from './selection'
 import SelectionBar from './components/SelectionBar'
+import { useShortcuts, ShortcutsHelp } from './components/Shortcuts'
 import PlayerBar from './components/PlayerBar'
 import QueuePanel from './components/QueuePanel'
 import EditSong from './components/EditSong'
 import NowPlaying from './components/NowPlaying'
 import SearchBar from './components/SearchBar'
 import { usePlayer } from './player'
-import { Home, MyLibrary, Albums, Artists, Playlists, Favourites, Recent, SettingsPage, PlaylistDetail, SearchPage } from './pages'
+import { Home, MyLibrary, Albums, Artists, Playlists, Favourites, Recent, SettingsPage, PlaylistDetail, SearchPage, ArtistPage, AlbumPage } from './pages'
 
 export default function App() {
   return <SelectionProvider><Shell /></SelectionProvider>
@@ -30,6 +31,8 @@ function Shell() {
   const showSide = side && ctx.current?.id && ctx.queue.length > 0
   const sel = useSelection()
   useEffect(() => { sel.clear() }, [pathname]) // a new page starts with nothing selected
+  const [help, setHelp] = useState(false)
+  useShortcuts(ctx, setHelp) // keyboard shortcuts (computers); "?" shows them
   useEffect(() => {
     const on = () => setOffline(false), off = () => setOffline(true)
     window.addEventListener('online', on); window.addEventListener('offline', off)
@@ -72,6 +75,8 @@ function Shell() {
           <Route path="/artists" element={<Artists ctx={ctx} />} />
           <Route path="/playlists" element={<Playlists ctx={ctx} />} />
           <Route path="/playlists/:id" element={<PlaylistDetail ctx={ctx} />} />
+          <Route path="/artist/:name" element={<ArtistPage ctx={ctx} />} />
+          <Route path="/album/:albumKey" element={<AlbumPage ctx={ctx} />} />
           <Route path="/favourites" element={<Favourites ctx={ctx} />} />
           <Route path="/recent" element={<Recent ctx={ctx} />} />
           <Route path="/settings" element={<SettingsPage ctx={ctx} />} />
@@ -120,6 +125,7 @@ function Shell() {
       {ctx.editing && <EditSong key={ctx.editing.id} ctx={ctx} />}
       {ctx.nowOpen && <NowPlaying ctx={ctx} />}
       <SelectionBar ctx={ctx} />
+      <ShortcutsHelp open={help} onClose={() => setHelp(false)} />
       <PlayerBar ctx={ctx} sideOpen={!!showSide} onToggleSide={toggleSide} />
       <BottomNav ctx={ctx} />
     </div>

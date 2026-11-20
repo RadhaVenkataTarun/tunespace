@@ -1,5 +1,7 @@
 import { Heart, X, ListMusic } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import Cover from './Cover'
+import { albumGroups, splitArtists } from '../data'
 
 // Right-hand panel on wide screens: the song that is playing (or paused), and what comes next.
 export default function NowPlayingPanel({ ctx, onClose }) {
@@ -20,13 +22,18 @@ export default function NowPlayingPanel({ ctx, onClose }) {
       <div className="mt-5 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-2xl font-extrabold tracking-tight">{s.title}</p>
-          <p className="truncate text-mute">{s.artist}</p>
+          <p className="truncate text-mute">
+            {splitArtists(s.artist).map((n, i, all) => <span key={n}><Link to={`/artist/${encodeURIComponent(n)}`} className="hover:text-ink hover:underline">{n}</Link>{i < all.length - 1 ? ', ' : ''}</span>)}
+          </p>
         </div>
         <button onClick={() => ctx.toggleFav(s.id)} aria-label={fav ? 'Remove from Liked Songs' : 'Add to Liked Songs'} className={`mt-1 shrink-0 p-1 ${fav ? 'text-accent' : 'text-mute hover:text-ink'}`}>
           <Heart size={24} fill={fav ? 'currentColor' : 'none'} />
         </button>
       </div>
-      {s.album && <p className="mt-3 truncate text-sm text-mute">From <span className="text-ink">{s.album}</span></p>}
+      {s.album && (() => {
+        const g = albumGroups(ctx.songs || []).find((x) => x.list.some((y) => y.id === s.id))
+        return <p className="mt-3 truncate text-sm text-mute">From {g ? <Link to={`/album/${encodeURIComponent(g.key)}`} className="text-ink hover:underline">{s.album}</Link> : <span className="text-ink">{s.album}</span>}</p>
+      })()}
 
       <div className="mt-6 rounded-xl bg-raised p-4">
         <div className="mb-2 flex items-center justify-between gap-2">

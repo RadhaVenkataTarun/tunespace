@@ -7,6 +7,7 @@ import { albumGroups, artistGroups } from '../data'
 import Cover from './Cover'
 import PlaylistCover from './PlaylistCover'
 import CreateMenu from './CreateMenu'
+import { DRAG_TYPE } from './SongList'
 
 const SORTS = { recents: 'Recents', added: 'Recently added', name: 'Alphabetical' }
 const SORT_KEY = 'tunespace_library_sort'
@@ -22,6 +23,7 @@ export default function LibraryPanel({ ctx, mobile = false }) {
   const [sort, setSort] = useState(() => { try { return SORTS[localStorage.getItem(SORT_KEY)] ? localStorage.getItem(SORT_KEY) : 'recents' } catch { return 'recents' } })
   const [sortOpen, setSortOpen] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [dropOn, setDropOn] = useState(null) // the playlist a dragged song is held over
   const createBtn = useRef(null)
   useEffect(() => { if (!finding) setQ('') }, [finding])
 
@@ -39,13 +41,13 @@ export default function LibraryPanel({ ctx, mobile = false }) {
 
   const playlists = ctx.playlists.map((p) => {
     const list = listed(p.song_ids)
-    return { key: `p${p.id}`, to: `/playlists/${p.id}`, title: p.name, sub: `Playlist • ${user}`, songs: list, order: p.id, played: lastPlayed(list) }
+    return { key: `p${p.id}`, to: `/playlists/${p.id}`, title: p.name, sub: `Playlist • ${user}`, songs: list, custom: p.cover_url, order: p.id, played: lastPlayed(list), playlist: p }
   })
   const artists = artistGroups(ctx.songs).map(({ name, list }) => (
-    { key: `a${name}`, to: `/search?q=${encodeURIComponent(name)}`, title: name, sub: 'Artist', songs: list, round: true, order: Math.max(...list.map((s) => s.id)), played: lastPlayed(list) }
+    { key: `a${name}`, to: `/artist/${encodeURIComponent(name)}`, title: name, sub: 'Artist', songs: list, round: true, order: Math.max(...list.map((s) => s.id)), played: lastPlayed(list) }
   ))
   const albums = albumGroups(ctx.songs).map(({ key, name, list, artist }) => (
-    { key: `l${key}`, to: `/search?q=${encodeURIComponent(name)}`, title: name, sub: `Album • ${artist}`, songs: list, single: true, order: Math.max(...list.map((s) => s.id)), played: lastPlayed(list) }
+    { key: `l${key}`, to: `/album/${encodeURIComponent(key)}`, title: name, sub: `Album • ${artist}`, songs: list, single: true, order: Math.max(...list.map((s) => s.id)), played: lastPlayed(list) }
   ))
   const pinned = [
     { key: 'liked', to: '/favourites', title: 'Liked Songs', sub: `Playlist • ${user}`, liked: true, pin: true },
@@ -57,6 +59,22 @@ export default function LibraryPanel({ ctx, mobile = false }) {
   const needle = q.trim().toLowerCase()
   if (needle) items = items.filter((x) => x.title.toLowerCase().includes(needle))
 
+  // Dropping dragged songs: onto a playlist adds them, onto Liked Songs likes them.
+  const accepts = (x) => !!(x.playlist || x.liked)
+  const dropped = async (x, e) => {
+    e.preventDefault(); setDropOn(null)
+    let ids = []
+    try { ids = JSON.parse(e.dataTransfer.getData(DRAG_TYPE) || '[]') } catch {}
+    if (!ids.length) return
+    if (x.liked) {
+      const add = ids.filter((id) => !ctx.favs.has(id))
+      add.forEach((id) => ctx.toggleFav(id))
+      return ctx.say?.(add.length ? `Added ${add.length} song${add.length === 1 ? '' : 's'} to Liked Songs` : 'Already in Liked Songs')
+    }
+    const add = ids.filter((id) => !x.playlist.song_ids.includes(id))
+    for (const id of add) await ctx.addToPlaylist(x.playlist.id, id)
+    ctx.say?.(add.length ? `Added ${add.length} song${add.length === 1 ? '' : 's'} to “${x.title}”` : `Already in “${x.title}”`)
+  }
   const here = (to) => (to.includes('?') ? `${pathname}${search}` === to : pathname === to)
   const chip = (id, label) => (
     <button key={id} onClick={() => setShow(show === id ? null : id)} aria-pressed={show === id}
@@ -68,7 +86,7 @@ export default function LibraryPanel({ ctx, mobile = false }) {
     if (x.icon) { const I = x.icon; return <span className={`grid shrink-0 place-items-center rounded-md bg-raised text-accent ${size}`}><I size={mobile ? 26 : 22} /></span> }
     if (x.round) return <Cover round hue={x.songs[0]?.hue} src={x.songs.find((s) => s.cover)?.cover} className={size} />
     if (x.single) return <Cover hue={x.songs[0]?.hue} src={x.songs.find((s) => s.cover)?.cover} className={`rounded-md! ${size}`} />
-    return <PlaylistCover songs={x.songs} className={size} />
+    return <PlaylistCover songs={x.songs} custom={x.custom} className={size} />
   }
 
   return (
@@ -133,7 +151,11 @@ export default function LibraryPanel({ ctx, mobile = false }) {
       <ul className={`min-h-0 flex-1 overflow-y-auto ${mobile ? 'px-2 pb-48' : 'px-2 pb-3'}`}>
         {items.map((x) => (
           <li key={x.key}>
-            <Link to={x.to} className={`flex items-center gap-3 rounded-lg p-2 transition-colors hover:bg-raised ${here(x.to) ? 'bg-raised' : ''}`}>
+            <Link to={x.to}
+              onDragOver={accepts(x) ? (e) => { if (e.dataTransfer.types.includes(DRAG_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; setDropOn(x.key) } } : undefined}
+              onDragLeave={accepts(x) ? () => setDropOn((k) => (k === x.key ? null : k)) : undefined}
+              onDrop={accepts(x) ? (e) => dropped(x, e) : undefined}
+              className={`flex items-center gap-3 rounded-lg p-2 transition-colors hover:bg-raised ${here(x.to) ? 'bg-raised' : ''} ${dropOn === x.key ? 'bg-accent/20 ring-2 ring-accent' : ''}`}>
               {picture(x)}
               <span className="min-w-0">
                 <span className={`block truncate ${mobile ? 'text-lg' : ''} font-semibold ${here(x.to) ? 'text-accent' : ''}`}>{x.title}</span>

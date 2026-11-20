@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check, ArrowDownCircle } from 'lucide-react'
+import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check, ArrowDownCircle, Shuffle, ImagePlus, X } from 'lucide-react'
 import { albumGroups, artistGroups } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth, API_ORIGIN } from './api'
@@ -12,6 +12,7 @@ import SongList from './components/SongList'
 import InstallApp from './components/InstallApp'
 import { useGlowOnce } from './components/SearchBar'
 import PlaylistCover from './components/PlaylistCover'
+import { SHORTCUTS } from './components/Shortcuts'
 
 const Title = ({ children, sub }) => (
   <header className="mb-6">
@@ -22,18 +23,29 @@ const Title = ({ children, sub }) => (
 const H2 = ({ children }) => <h2 className="mt-10 mb-3 text-xl font-bold">{children}</h2>
 const Empty = ({ children }) => <p className="rounded-xl border border-dashed border-line p-8 text-center text-mute">{children}</p>
 
-function Card({ hue, cover, title, sub, onClick, round }) {
+// A tile with a picture. `to` opens a page (the round button plays it); without `to`, the whole tile plays.
+function Card({ hue, cover, art, title, sub, onClick, onPlay, to, round }) {
+  const nav = useNavigate()
+  const open = to ? () => nav(to) : onClick
+  const playIt = onPlay || onClick
   return (
-    <button onClick={onClick} className="group w-full text-left rounded-xl bg-surface p-3 hover:bg-raised transition-colors">
+    <div className="group w-full rounded-xl bg-surface p-3 text-left transition-colors hover:bg-raised">
       <div className="relative">
-        <Cover hue={hue} src={cover} round={round} className="w-full aspect-square" />
-        <span className="absolute right-2 bottom-2 grid place-items-center w-10 h-10 rounded-full bg-accent text-bg opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition">
-          <Play size={18} fill="currentColor" className="ml-0.5" />
-        </span>
+        <button onClick={open} aria-label={to ? `Open ${title}` : `Play ${title}`} className="block w-full">
+          {art || <Cover hue={hue} src={cover} round={round} className="w-full aspect-square" />}
+        </button>
+        {playIt && (
+          <button onClick={playIt} aria-label={`Play ${title}`} title="Play"
+            className="absolute right-2 bottom-2 grid h-10 w-10 place-items-center rounded-full bg-accent text-bg opacity-0 shadow-lg translate-y-1 transition group-hover:opacity-100 group-hover:translate-y-0 focus-visible:opacity-100">
+            <Play size={18} fill="currentColor" className="ml-0.5" />
+          </button>
+        )}
       </div>
-      <p className="mt-3 truncate font-bold">{title}</p>
-      <p className="truncate text-sm text-mute">{sub}</p>
-    </button>
+      <button onClick={open} className="block w-full text-left">
+        <p className="mt-3 truncate font-bold">{title}</p>
+        <p className="truncate text-sm text-mute">{sub}</p>
+      </button>
+    </div>
   )
 }
 // Library sorting. "Date added" uses the order songs were uploaded in.
@@ -93,11 +105,43 @@ function PlaylistTiles({ ctx }) {
       </button>
       {lists.slice(0, 7).map(({ p, list }) => (
         <button key={p.id} onClick={() => nav(`/playlists/${p.id}`)} className={tile}>
-          <PlaylistCover songs={list} className="h-14 w-14 rounded-none! md:h-16 md:w-16" />
+          <PlaylistCover songs={list} custom={p.cover_url} className="h-14 w-14 rounded-none! md:h-16 md:w-16" />
           <span className="line-clamp-2 text-sm font-bold md:text-base">{p.name}</span>
         </button>
       ))}
     </div>
+  )
+}
+
+// The playlists and albums of the songs you played most recently.
+function JumpBackIn({ ctx }) {
+  const albums = albumGroups(ctx.songs)
+  const albumOf = new Map(albums.flatMap((g) => g.list.map((s) => [s.id, g])))
+  const seen = new Set()
+  const items = []
+  for (const s of ctx.recent) {
+    for (const p of ctx.playlists.filter((x) => x.song_ids.includes(s.id))) {
+      if (!seen.has(`p${p.id}`)) { seen.add(`p${p.id}`); items.push({ kind: 'Playlist', p }) }
+    }
+    const g = albumOf.get(s.id)
+    if (g && g.list.length > 1 && !seen.has(`a${g.key}`)) { seen.add(`a${g.key}`); items.push({ kind: 'Album', g }) }
+    if (items.length >= 8) break
+  }
+  if (!items.length) return null
+  return (
+    <>
+      <H2>Jump back in</H2>
+      <Grid>
+        {items.slice(0, 8).map((x) => {
+          if (x.kind === 'Playlist') {
+            const list = songsOf(ctx, x.p)
+            return <Card key={`p${x.p.id}`} title={x.p.name} sub={`Playlist · ${list.length} songs`} to={`/playlists/${x.p.id}`}
+              art={<PlaylistCover songs={list} custom={x.p.cover_url} className="w-full aspect-square rounded-lg!" />} onPlay={list.length ? () => ctx.play(list[0], list) : null} />
+          }
+          return <Card key={`a${x.g.key}`} hue={x.g.list[0].hue} cover={x.g.cover} title={x.g.name} sub={`Album · ${x.g.artist}`} to={`/album/${encodeURIComponent(x.g.key)}`} onPlay={() => ctx.play(x.g.list[0], x.g.list)} />
+        })}
+      </Grid>
+    </>
   )
 }
 
@@ -119,6 +163,7 @@ export function Home({ ctx }) {
       </div>
       <H2>Your playlists</H2>
       <PlaylistTiles ctx={ctx} />
+      <JumpBackIn ctx={ctx} />
       <H2>Recently added</H2>
       <SongList list={recentlyAdded(songs, 5)} ctx={ctx} />
       <H2>Most played</H2>
@@ -204,6 +249,73 @@ export function SearchPage({ ctx }) {
   )
 }
 
+// Header of an artist or album page: big picture, name, and Play / Shuffle / Add to queue / Download.
+function CollectionHeader({ ctx, kind, title, sub, art, list }) {
+  return (
+    <div className="mb-6 flex flex-col gap-5 sm:flex-row sm:items-end">
+      {art}
+      <div className="min-w-0">
+        <p className="text-sm font-semibold text-mute">{kind}</p>
+        <h1 className="break-words text-3xl font-extrabold tracking-tight md:text-5xl">{title}</h1>
+        <p className="mt-1 text-mute">{sub}</p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button disabled={!list.length} onClick={() => ctx.play(list[0], list)} className={`${pill} disabled:opacity-50`}><Play size={18} fill="currentColor" /> Play</button>
+          <button disabled={!list.length} onClick={() => ctx.shufflePlay(list)} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold disabled:opacity-50"><Shuffle size={16} /> Shuffle</button>
+          <button disabled={!list.length} onClick={() => ctx.addToQueue(list)} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold disabled:opacity-50"><ListEnd size={16} /> Add to queue</button>
+          {ctx.download && <button disabled={!list.length || !ctx.online} onClick={() => ctx.download(list)} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold disabled:opacity-50"><ArrowDownCircle size={16} /> Download</button>}
+        </div>
+      </div>
+    </div>
+  )
+}
+const minutes = (list) => { const m = Math.round(list.reduce((n, s) => n + (s.dur || 0), 0) / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min` }
+
+export function ArtistPage({ ctx }) {
+  const { name } = useParams()
+  const wanted = decodeURIComponent(name || '').toLowerCase()
+  const artist = artistGroups(ctx.songs).find((a) => a.name.toLowerCase() === wanted)
+  if (!artist) return (<><Title>Artist not found</Title><Link to="/artists" className="font-semibold text-accent">All artists</Link></>)
+  const list = [...artist.list].sort((a, b) => (b.plays || 0) - (a.plays || 0) || a.title.localeCompare(b.title))
+  const albums = albumGroups(ctx.songs).filter((g) => g.list.some((s) => artist.list.includes(s)))
+  return (
+    <>
+      <CollectionHeader ctx={ctx} kind="Artist" title={artist.name} list={list}
+        sub={`${list.length} songs · ${albums.length} album${albums.length === 1 ? '' : 's'} · ${minutes(list)}`}
+        art={<Cover round hue={list[0].hue} src={list.find((s) => s.cover)?.cover} className="h-40 w-40 shrink-0 shadow-xl md:h-48 md:w-48" />} />
+      <H2>Songs</H2>
+      <SongList list={list} ctx={ctx} showPlays />
+      {albums.length > 0 && (
+        <>
+          <H2>Albums</H2>
+          <Grid>
+            {albums.map((g) => <Card key={g.key} hue={g.list[0].hue} cover={g.cover} title={g.name} sub={`${g.list.length} songs`} to={`/album/${encodeURIComponent(g.key)}`} onPlay={() => ctx.play(g.list[0], g.list)} />)}
+          </Grid>
+        </>
+      )}
+    </>
+  )
+}
+
+export function AlbumPage({ ctx }) {
+  const { albumKey } = useParams()
+  const key = decodeURIComponent(albumKey || '')
+  const album = albumGroups(ctx.songs).find((g) => g.key === key)
+  if (!album) return (<><Title>Album not found</Title><Link to="/albums" className="font-semibold text-accent">All albums</Link></>)
+  const list = [...album.list].sort((a, b) => a.id - b.id)
+  const singers = artistGroups(list).map((a) => a.name)
+  return (
+    <>
+      <CollectionHeader ctx={ctx} kind="Album" title={album.name} list={list}
+        sub={`${list.length} songs · ${minutes(list)}`}
+        art={<Cover hue={list[0].hue} src={album.cover} className="h-40 w-40 shrink-0 shadow-xl md:h-48 md:w-48" />} />
+      <p className="-mt-3 mb-4 flex flex-wrap gap-x-1 text-sm">
+        {singers.map((n, i) => <span key={n}><Link to={`/artist/${encodeURIComponent(n)}`} className="font-semibold hover:underline">{n}</Link>{i < singers.length - 1 ? ',' : ''}</span>)}
+      </p>
+      <SongList list={list} ctx={ctx} />
+    </>
+  )
+}
+
 export function Albums({ ctx }) {
   const { songs } = ctx
   return (
@@ -211,7 +323,7 @@ export function Albums({ ctx }) {
       <Title sub="Grouped from your song details">Albums</Title>
       <Grid>
         {albumGroups(songs).map(({ key, name, list, cover, artist }) => (
-          <Card key={key} hue={list[0].hue} cover={cover} title={name} sub={`${artist} · ${list.length} songs`} onClick={() => ctx.play(list[0], list)} />
+          <Card key={key} hue={list[0].hue} cover={cover} title={name} sub={`${artist} · ${list.length} songs`} to={`/album/${encodeURIComponent(key)}`} onPlay={() => ctx.play(list[0], list)} />
         ))}
       </Grid>
     </>
@@ -225,7 +337,7 @@ export function Artists({ ctx }) {
       <Title>Artists</Title>
       <Grid>
         {artistGroups(songs).map(({ name, list }) => (
-          <Card key={name} round hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={`${list.length} songs`} onClick={() => ctx.play(list[0], list)} />
+          <Card key={name} round hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={`${list.length} songs`} to={`/artist/${encodeURIComponent(name)}`} onPlay={() => ctx.play(list[0], list)} />
         ))}
       </Grid>
     </>
@@ -302,7 +414,14 @@ export function PlaylistDetail({ ctx }) {
   return (
     <>
       <div className="flex flex-col sm:flex-row sm:items-end gap-5 mb-6">
-        <Cover hue={list[0]?.hue ?? 260} src={list.find((s) => s.cover)?.cover} className="w-40 h-40 md:w-48 md:h-48 shadow-xl" />
+        <div className="group relative shrink-0">
+          <PlaylistCover songs={list} custom={p.cover_url} className="w-40 h-40 md:w-48 md:h-48 shadow-xl rounded-lg!" />
+          <label className="absolute inset-0 grid cursor-pointer place-items-center rounded-lg bg-black/55 text-sm font-semibold opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+            <span className="flex flex-col items-center gap-1"><ImagePlus size={28} /> Choose picture</span>
+            <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) ctx.setPlaylistCover(p.id, f); e.target.value = '' }} />
+          </label>
+        </div>
         <div className="min-w-0">
           <p className="text-sm font-semibold text-mute">Playlist</p>
           {editing ? (
@@ -315,6 +434,7 @@ export function PlaylistDetail({ ctx }) {
             <h1 className="text-3xl md:text-5xl font-extrabold tracking-tight break-words">{p.name}</h1>
           )}
           <p className="mt-1 text-mute">{list.length} songs</p>
+          {p.cover_url && <button onClick={() => ctx.removePlaylistCover(p.id)} className="mt-1 inline-flex items-center gap-1 text-sm text-mute hover:text-ink"><X size={14} /> Use the songs’ pictures instead</button>}
           <div className="mt-4 flex flex-wrap gap-2">
             <button disabled={!list.length} onClick={() => ctx.play(list[0], list)} className={`${pill} disabled:opacity-50`}><Play size={18} fill="currentColor" /> Play all</button>
             <button disabled={!list.length} onClick={() => ctx.addToQueue(list)} className="inline-flex items-center gap-2 rounded-full border border-line px-4 py-2.5 font-semibold disabled:opacity-50"><ListEnd size={16} /> Add to queue</button>
@@ -330,6 +450,7 @@ export function PlaylistDetail({ ctx }) {
       {ordering && list.length > 1 && <p className="mb-2 text-sm text-mute">Use the arrows to move songs. The new order is saved automatically.</p>}
       {list.length ? (
         <SongList list={list} ctx={ctx} onRemove={(s) => ctx.removeFromPlaylist(p.id, s.id)}
+          onDragMove={(from, to) => ctx.movePlaylistSong(p.id, p.song_ids.indexOf(list[from].id), p.song_ids.indexOf(list[to].id))}
           reorder={ordering && list.length > 1 ? (from, to) => {
             // positions in the visible list match the playlist, unless a song in it was deleted meanwhile
             const ids = p.song_ids
@@ -438,6 +559,18 @@ export function SettingsPage({ ctx }) {
       <CrossfadeSetting />
       <DuplicatesSetting ctx={ctx} />
       <CleanNamesSetting ctx={ctx} />
+      <section className="mt-6 hidden max-w-xl rounded-xl bg-surface p-5 md:block">
+        <p className="font-bold">Keyboard shortcuts</p>
+        <p className="mt-1 text-sm text-mute">On a computer. Press <kbd className="rounded border border-line px-1">?</kbd> anywhere to see them.</p>
+        <ul className="mt-3 space-y-1.5 text-sm">
+          {SHORTCUTS.map(([keys, what]) => (
+            <li key={keys} className="flex items-center justify-between gap-4">
+              <kbd className="rounded-md border border-line bg-raised px-2 py-0.5 font-mono text-xs whitespace-pre">{keys}</kbd>
+              <span className="text-right text-mute">{what}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
       <BackupSetting ctx={ctx} />
       <FastSwitchSetting ctx={ctx} />
       <PlaybackLog />

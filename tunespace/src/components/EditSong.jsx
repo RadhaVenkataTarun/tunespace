@@ -3,7 +3,7 @@ import { ImagePlus, X } from 'lucide-react'
 import Cover from './Cover'
 
 // Shrinks the chosen picture in the browser so uploads stay small and fast.
-async function resize(file, max = 600) {
+export async function resize(file, max = 600) {
   const bmp = await createImageBitmap(file)
   const k = Math.min(1, max / Math.max(bmp.width, bmp.height))
   const canvas = document.createElement('canvas')

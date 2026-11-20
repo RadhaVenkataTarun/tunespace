@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { Play, Pause, Heart, Minus, Cloud, HardDrive, ChevronUp, ChevronDown, ChevronsUp, ArrowDownCircle, Check } from 'lucide-react'
 import Cover from './Cover'
 import Tip from './Tip'
@@ -7,12 +7,21 @@ import { fmt } from '../data'
 import { useSelection } from '../selection'
 
 // reorder(from, to): when given, each row shows arrows to move the song instead of the usual buttons.
+// Dragging songs (computers with a mouse): onto a playlist or Liked Songs in the library panel, or within a
+// playlist to change the order (`onDragMove(from, to)`). A ticked song drags the whole selection.
+export const DRAG_TYPE = 'application/x-tunespace-songs'
+let dragging = null // { list, index } while a song from a list is being dragged
+const canDrag = () => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: fine)').matches
+
 // Selecting songs: long-press a song (or "Select" on a computer); while selecting, tapping a song ticks it.
-export default function SongList({ list, ctx, onRemove, reorder, showPlays }) {
+export default function SongList({ list, ctx, onRemove, reorder, showPlays, onDragMove }) {
   const { current, playing, play, favs, toggleFav } = ctx
   const sel = useSelection()
   const press = useRef({ timer: 0, fired: false, x: 0, y: 0 })
+  const token = useRef({})
+  const [over, setOver] = useState(null)
   if (!list.length) return null
+  const drag = canDrag()
   const selecting = sel.on && !reorder
   const allHere = selecting && list.every((s) => sel.ids.has(s.id))
   const startPress = (e, s) => {
@@ -49,7 +58,25 @@ export default function SongList({ list, ctx, onRemove, reorder, showPlays }) {
             onContextMenu={(e) => { if (press.current.fired || selecting) e.preventDefault() }}
             onClick={selecting ? () => tap(s) : undefined}
             aria-selected={selecting ? ticked : undefined}
-            className={`group flex select-none items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70 ${away ? 'opacity-40' : ''} ${ticked ? 'bg-accent/15' : ''} ${selecting ? 'cursor-pointer' : ''}`}>
+            draggable={drag && !reorder}
+            onDragStart={(e) => {
+              clearTimeout(press.current.timer)
+              const ids = sel.on && sel.ids.has(s.id) ? [...sel.ids] : [s.id]
+              e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(ids))
+              e.dataTransfer.setData('text/plain', ids.length > 1 ? `${ids.length} songs` : s.title)
+              e.dataTransfer.effectAllowed = 'copyMove'
+              dragging = { list: token.current, index: i }
+            }}
+            onDragEnd={() => { dragging = null; setOver(null) }}
+            onDragOver={onDragMove ? (e) => { if (dragging?.list === token.current) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== i) setOver(i) } } : undefined}
+            onDragLeave={onDragMove ? () => setOver((v) => (v === i ? null : v)) : undefined}
+            onDrop={onDragMove ? (e) => {
+              if (dragging?.list !== token.current) return
+              e.preventDefault()
+              if (dragging.index !== i) onDragMove(dragging.index, i)
+              dragging = null; setOver(null)
+            } : undefined}
+            className={`group flex select-none items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70 ${away ? 'opacity-40' : ''} ${ticked ? 'bg-accent/15' : ''} ${selecting ? 'cursor-pointer' : ''} ${over === i ? 'shadow-[inset_0_2px_0_var(--color-accent)]' : ''}`}>
             {selecting && (
               <span aria-hidden="true" className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border-2 ${ticked ? 'border-accent bg-accent text-bg' : 'border-mute'}`}>{ticked && <Check size={16} strokeWidth={3} />}</span>
             )}

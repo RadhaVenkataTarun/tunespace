@@ -32,6 +32,7 @@ export default function SearchBar({ bare = false }) {
       <label onFocus={onFocus} className={`${glowClass} flex max-w-xl items-center gap-3 rounded-full px-4 py-3`}>
         <Search size={20} className="shrink-0 text-mute" />
         <input
+          id="app-search"
           type="search" value={q} onChange={(e) => change(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && change('')}
           placeholder="Search songs, movies, singers" aria-label="Search" autoComplete="off" spellCheck={false}
           className="w-full bg-transparent outline-none placeholder:text-mute [&::-webkit-search-cancel-button]:hidden"

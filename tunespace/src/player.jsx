@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { api, API_ORIGIN, mediaUrl, getAuth, saveAuth } from './api'
+import { resize } from './components/EditSong'
 import { isCached, getCached, putCached, touchCached, removeCached, tidyCache, cacheSettings, onCacheChange, cachedIds, pinnedIds, setPinned, isPinned, putCover, hasCover } from './songCache'
 import { saveLibrary, loadLibrary, queueChange, sendWaiting, isOfflineError, downloadedLists, setListDownloaded } from './offline'
 
@@ -1002,6 +1003,26 @@ export function PlayerProvider({ children }) {
 
   // Playlists (saved on the server).
   const swap = (p) => setPlaylists((l) => l.map((x) => (x.id === p.id ? p : x)))
+  // Your own playlist picture (shrunk on this device first, like song pictures).
+  const setPlaylistCover = async (id, file) => {
+    if (!onlineRef.current) return setNotice('Changing a picture needs an internet connection.')
+    try {
+      const fd = new FormData()
+      fd.append('file', await resize(file), 'cover.jpg')
+      swap(await api.putForm(`/playlists/${id}/cover`, fd))
+    } catch (e) { setNotice(`Could not change the picture: ${e.message}`) }
+  }
+  const removePlaylistCover = async (id) => {
+    if (!onlineRef.current) return setNotice('Changing a picture needs an internet connection.')
+    try { swap(await api.del(`/playlists/${id}/cover`)) } catch (e) { setNotice(`Could not remove the picture: ${e.message}`) }
+  }
+  // Play a list in random order, starting with a random song.
+  const shufflePlay = (list) => {
+    const playable = onlineRef.current ? list : list.filter((s) => isCached(s.id))
+    if (!playable.length) return
+    play(playable[Math.floor(Math.random() * playable.length)], playable)
+    if (!live.current.shuffle && !shuffle) toggleShuffle()
+  }
   const createPlaylist = async (name, songId) => {
     if (!onlineRef.current) return setNotice('Creating a playlist needs an internet connection.')
     try {
@@ -1306,7 +1327,7 @@ export function PlayerProvider({ children }) {
   useEffect(() => { if (current?.id) setSessionInfo(current) }, [current?.id, current?.cover, current?.title, current?.artist])
 
   const value = {
-    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistSong,
+    songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistSong, setPlaylistCover, removePlaylistCover, shufflePlay,
     connecting, kept, pinned, dl, download, stopDownloads, removeDownload, downloadList, removeListDownload, isListDownloaded, reconnect,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
     playNext, addToQueue, moveQueued, clearQueued, toast, say, sleep, sleepLeft, setSleep,
