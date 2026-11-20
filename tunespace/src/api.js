@@ -34,8 +34,9 @@ async function req(path, opts = {}) {
   if (!res.ok) {
     let msg = res.statusText
     try { msg = (await res.json()).detail || msg } catch {}
-    const err = new Error(typeof msg === 'string' ? msg : 'invalid request')
+    const err = new Error(typeof msg === 'string' ? msg : msg?.message || 'invalid request')
     err.status = res.status
+    if (msg && typeof msg === 'object') err.detail = msg // e.g. { code: 'similar', token, match } for "same song?"
     throw err
   }
   return res.status === 204 ? null : res.json()

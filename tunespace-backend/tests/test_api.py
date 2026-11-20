@@ -76,6 +76,7 @@ _seeds = __import__("itertools").count(1)
 def upload(c, name="Hey - Song.wav", content=None, **form):
     """Uploads a file. Without content, every call sends a different file (the same file twice is refused)."""
     content = content if content is not None else wav_bytes(seed=next(_seeds))
+    form.setdefault("allow_similar", "true")  # most tests upload several test songs with the same name on purpose
     return c.post("/api/songs/upload", files={"file": (name, content, "audio/wav")}, data=form)
 
 

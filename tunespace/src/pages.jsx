@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check, ArrowDownCircle } from 'lucide-react'
-import { groupBy } from './data'
+import { albumGroups, artistGroups } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth, API_ORIGIN } from './api'
 import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY, KEEPALIVE_KEY, isAndroid } from './player'
@@ -210,8 +210,8 @@ export function Albums({ ctx }) {
     <>
       <Title sub="Grouped from your song details">Albums</Title>
       <Grid>
-        {groupBy(songs, 'album').map(({ name, list }) => (
-          <Card key={name} hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={`${list[0].artist} · ${list.length} songs`} onClick={() => ctx.play(list[0], list)} />
+        {albumGroups(songs).map(({ key, name, list, cover, artist }) => (
+          <Card key={key} hue={list[0].hue} cover={cover} title={name} sub={`${artist} · ${list.length} songs`} onClick={() => ctx.play(list[0], list)} />
         ))}
       </Grid>
     </>
@@ -224,7 +224,7 @@ export function Artists({ ctx }) {
     <>
       <Title>Artists</Title>
       <Grid>
-        {groupBy(songs, 'artist').map(({ name, list }) => (
+        {artistGroups(songs).map(({ name, list }) => (
           <Card key={name} round hue={list[0].hue} cover={list.find((s) => s.cover)?.cover} title={name} sub={`${list.length} songs`} onClick={() => ctx.play(list[0], list)} />
         ))}
       </Grid>

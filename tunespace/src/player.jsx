@@ -17,8 +17,9 @@ const readDuration = (url) =>
   new Promise((res) => {
     const a = new Audio()
     a.preload = 'metadata'
-    a.onloadedmetadata = () => res(Math.round(a.duration) || 0)
-    a.onerror = () => res(0)
+    const t = setTimeout(() => res(0), 8000) // never wait forever: the server reads the length from the file anyway
+    a.onloadedmetadata = () => { clearTimeout(t); res(Math.round(a.duration) || 0) }
+    a.onerror = () => { clearTimeout(t); res(0) }
     a.src = url
   })
 
@@ -915,7 +916,15 @@ export function PlayerProvider({ children }) {
         fd.append('duration', String(dur))
         added.push(fromApi(await api.upload('/songs/upload', fd)))
       } catch (e) {
-        if (e.status === 409) skipped.push(`${f.name} (${e.message.replace(/^Already in your library /, '')})`)
+        if (e.status === 409 && e.detail?.code === 'similar') {
+          // The same song from a different file? Ask; the server is holding the file, so nothing is sent again.
+          const { token, match, new: mine } = e.detail
+          const yes = window.confirm(`“${mine.title}” looks like a song already in your library:\n\n“${match.title}” by ${match.artist}${match.duration ? ` (${fmtTime(match.duration)})` : ''}\n\nUpload it anyway?`)
+          try {
+            if (yes) { const s = await api.post(`/songs/upload/confirm/${token}`); added.push(fromApi(s)) }
+            else { await api.del(`/songs/upload/${token}`); skipped.push(`${f.name} (looks like “${match.title}”)`) }
+          } catch (err) { failed.push(`${f.name} (${err.message})`) }
+        } else if (e.status === 409) skipped.push(`${f.name} (${e.message.replace(/^Already in your library /, '')})`)
         else failed.push(`${f.name} (${e.message})`)
       } finally {
         setUploading({ done: n + 1, total: files.length })
@@ -1300,7 +1309,7 @@ export function PlayerProvider({ children }) {
     songs, current, playing, favs, recent, queue, index, shuffle, repeat, volume, time, duration, notice, queueOpen, uploading, online, buffering, deleteSong, refreshSongs, nowOpen, setNowOpen, fastSwitch: fast, editing, setEditing, saveSong, removeCover, playlists, createPlaylist, renamePlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistSong,
     connecting, kept, pinned, dl, download, stopDownloads, removeDownload, downloadList, removeListDownload, isListDownloaded, reconnect,
     play, toggle, next: () => next(false), prev, seek, toggleShuffle, cycleRepeat, setVolume, jump, removeAt, clearUpcoming,
-    playNext, addToQueue, moveQueued, clearQueued, toast, sleep, sleepLeft, setSleep,
+    playNext, addToQueue, moveQueued, clearQueued, toast, say, sleep, sleepLeft, setSleep,
     toggleFav, addFiles, setNotice, setQueueOpen,
   }
   return <PlayerCtx.Provider value={value}>{children}</PlayerCtx.Provider>

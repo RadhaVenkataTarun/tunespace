@@ -1,22 +1,61 @@
-import { Play, Pause, Heart, Minus, Cloud, HardDrive, ChevronUp, ChevronDown, ChevronsUp, ArrowDownCircle } from 'lucide-react'
+import { useRef } from 'react'
+import { Play, Pause, Heart, Minus, Cloud, HardDrive, ChevronUp, ChevronDown, ChevronsUp, ArrowDownCircle, Check } from 'lucide-react'
 import Cover from './Cover'
 import Tip from './Tip'
 import SongMenu from './SongMenu'
 import { fmt } from '../data'
+import { useSelection } from '../selection'
 
 // reorder(from, to): when given, each row shows arrows to move the song instead of the usual buttons.
+// Selecting songs: long-press a song (or "Select" on a computer); while selecting, tapping a song ticks it.
 export default function SongList({ list, ctx, onRemove, reorder, showPlays }) {
   const { current, playing, play, favs, toggleFav } = ctx
+  const sel = useSelection()
+  const press = useRef({ timer: 0, fired: false, x: 0, y: 0 })
   if (!list.length) return null
+  const selecting = sel.on && !reorder
+  const allHere = selecting && list.every((s) => sel.ids.has(s.id))
+  const startPress = (e, s) => {
+    if (reorder || sel.on || e.button > 0) return
+    const p = press.current
+    p.fired = false; p.x = e.clientX; p.y = e.clientY
+    clearTimeout(p.timer)
+    p.timer = setTimeout(() => { p.fired = true; sel.start(s.id); navigator.vibrate?.(15) }, 500)
+  }
+  const movePress = (e) => { const p = press.current; if (Math.abs(e.clientX - p.x) > 10 || Math.abs(e.clientY - p.y) > 10) clearTimeout(p.timer) }
+  const endPress = () => clearTimeout(press.current.timer)
+  const tap = (s) => {
+    if (press.current.fired) { press.current.fired = false; return } // the long-press already selected it
+    if (selecting) sel.toggle(s.id)
+    else play(s, list)
+  }
   return (
+    <>
+    {!reorder && list.length > 1 && (
+      <div className={`justify-end gap-3 px-2 text-sm ${selecting ? 'flex' : 'hidden md:flex'}`}>
+        {selecting
+          ? <button onClick={() => sel.set(allHere ? [...sel.ids].filter((id) => !list.some((s) => s.id === id)) : [...new Set([...sel.ids, ...list.map((s) => s.id)])])} className="font-semibold text-accent">{allHere ? 'Untick these' : `Select all ${list.length}`}</button>
+          : <button onClick={() => sel.start(null)} className="font-semibold text-mute hover:text-ink">Select</button>}
+      </div>
+    )}
     <ul className="flex flex-col">
       {list.map((s, i) => {
         const active = current.id === s.id
         const away = ctx.online === false && !ctx.kept?.has(s.id) // offline, and this song is not on the phone
+        const ticked = selecting && sel.ids.has(s.id)
         return (
-          <li key={s.id} className={`group flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70 ${away ? 'opacity-40' : ''}`}>
+          <li key={s.id}
+            onPointerDown={(e) => startPress(e, s)} onPointerMove={movePress} onPointerUp={endPress} onPointerCancel={endPress} onPointerLeave={endPress}
+            onContextMenu={(e) => { if (press.current.fired || selecting) e.preventDefault() }}
+            onClick={selecting ? () => tap(s) : undefined}
+            aria-selected={selecting ? ticked : undefined}
+            className={`group flex select-none items-center gap-3 rounded-lg px-2 py-2 hover:bg-raised/70 ${away ? 'opacity-40' : ''} ${ticked ? 'bg-accent/15' : ''} ${selecting ? 'cursor-pointer' : ''}`}>
+            {selecting && (
+              <span aria-hidden="true" className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border-2 ${ticked ? 'border-accent bg-accent text-bg' : 'border-mute'}`}>{ticked && <Check size={16} strokeWidth={3} />}</span>
+            )}
             <button
-              onClick={() => play(s, list)}
+              onClick={(e) => { if (selecting) return; e.stopPropagation(); tap(s) }}
+              tabIndex={selecting ? -1 : undefined}
               aria-label={`Play ${s.title}`}
               title={active && playing ? 'Pause' : 'Play'}
               className="relative w-11 h-11 shrink-0 rounded-lg overflow-hidden"
@@ -35,7 +74,7 @@ export default function SongList({ list, ctx, onRemove, reorder, showPlays }) {
             </div>
             <p className="hidden md:block w-48 truncate text-sm text-mute">{s.album}</p>
             {showPlays && <span className="shrink-0 text-xs text-mute tabular-nums">{s.plays} {s.plays === 1 ? 'play' : 'plays'}</span>}
-            {reorder ? (
+            {selecting ? null : reorder ? (
               <span className="flex shrink-0 items-center">
                 <button onClick={() => reorder(i, 0)} disabled={i === 0} aria-label={`Move ${s.title} to the top`} title="Move to the top" className="p-2 text-mute hover:text-ink disabled:opacity-30"><ChevronsUp size={18} /></button>
                 <button onClick={() => reorder(i, i - 1)} disabled={i === 0} aria-label={`Move ${s.title} up`} title="Move up" className="p-2 text-mute hover:text-ink disabled:opacity-30"><ChevronUp size={20} /></button>
@@ -66,5 +105,6 @@ export default function SongList({ list, ctx, onRemove, reorder, showPlays }) {
         )
       })}
     </ul>
+    </>
   )
 }

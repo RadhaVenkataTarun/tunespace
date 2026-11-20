@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Link, useLocation } from 'react-router-dom'
 import { Plus, Search, X, Pin, Library, Clock, ArrowUpDown, Check } from 'lucide-react'
 import { getAuth } from '../api'
-import { groupBy } from '../data'
+import { albumGroups, artistGroups } from '../data'
 import Cover from './Cover'
 import PlaylistCover from './PlaylistCover'
 import CreateMenu from './CreateMenu'
@@ -41,11 +41,11 @@ export default function LibraryPanel({ ctx, mobile = false }) {
     const list = listed(p.song_ids)
     return { key: `p${p.id}`, to: `/playlists/${p.id}`, title: p.name, sub: `Playlist • ${user}`, songs: list, order: p.id, played: lastPlayed(list) }
   })
-  const artists = groupBy(ctx.songs, 'artist').map(({ name, list }) => (
+  const artists = artistGroups(ctx.songs).map(({ name, list }) => (
     { key: `a${name}`, to: `/search?q=${encodeURIComponent(name)}`, title: name, sub: 'Artist', songs: list, round: true, order: Math.max(...list.map((s) => s.id)), played: lastPlayed(list) }
   ))
-  const albums = groupBy(ctx.songs, 'album').map(({ name, list }) => (
-    { key: `l${name}`, to: `/search?q=${encodeURIComponent(name)}`, title: name, sub: `Album • ${list[0].artist}`, songs: list, single: true, order: Math.max(...list.map((s) => s.id)), played: lastPlayed(list) }
+  const albums = albumGroups(ctx.songs).map(({ key, name, list, artist }) => (
+    { key: `l${key}`, to: `/search?q=${encodeURIComponent(name)}`, title: name, sub: `Album • ${artist}`, songs: list, single: true, order: Math.max(...list.map((s) => s.id)), played: lastPlayed(list) }
   ))
   const pinned = [
     { key: 'liked', to: '/favourites', title: 'Liked Songs', sub: `Playlist • ${user}`, liked: true, pin: true },

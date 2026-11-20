@@ -1,6 +1,7 @@
 import hashlib
 import mimetypes
 import sqlite3
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import config, covers, storage
-from ..names import clean, cleaned_fields
+from ..names import clean, cleaned_fields, comparable_title, split_artists
 from .. import db as database
 from ..auth import require_media
 from ..db import get_db
@@ -188,6 +189,100 @@ def create_song(body: SongIn, db=Depends(get_db)):
     return to_song(get_row_or_404(db, cur.lastrowid))
 
 
+# ---------- "Same song, different file" ----------
+# A new upload whose title, singer and length match a song you already have is held here (not stored yet) while
+# the app asks you; "Upload anyway" finishes it without sending the file again. Held files expire after 15 minutes.
+PENDING: dict[str, dict] = {}
+PENDING_TTL = 15 * 60
+
+
+def _drop_old_pending(now: float | None = None) -> None:
+    now = now or time.time()
+    for token, p in list(PENDING.items()):
+        if now - p["at"] > PENDING_TTL:
+            p["dest"].unlink(missing_ok=True)
+            PENDING.pop(token, None)
+
+
+def find_similar(db, meta: dict):
+    """A song in the library that is probably the same recording as `meta`, or None.
+    Same title (ignoring site names, brackets and punctuation; one may extend the other), and a shared singer or
+    the same album (or no singer known), and a length within 5 seconds when both lengths are known."""
+    title = comparable_title(meta["title"])
+    if len(title) < 2:
+        return None
+    unknown = {"unknown artist", ""}
+    singers = {a.lower() for a in split_artists(meta["artist"])} - unknown
+    album = (meta["album"] or "").strip().lower()
+    for r in db.execute("SELECT id, title, artist, album, duration FROM songs").fetchall():
+        other = comparable_title(r["title"])
+        if not (other == title or other.startswith(title + " ") or title.startswith(other + " ")) or len(other) < 2:
+            continue
+        theirs = {a.lower() for a in split_artists(r["artist"])} - unknown
+        same_album = album and album not in ("unknown album",) and album == (r["album"] or "").strip().lower()
+        if singers and theirs and not (singers & theirs) and not same_album:
+            continue
+        if meta["duration"] and r["duration"] and abs(meta["duration"] - r["duration"]) > 5:
+            continue
+        return r
+    return None
+
+
+async def finish_upload(db, dest, stored: str, size: int, digest: str, tags: dict, meta: dict):
+    """Stores an accepted upload: its picture, the file (cloud first) and the song in the library."""
+    cover = None
+    if tags.get("picture"):
+        try:
+            cover = await run_in_threadpool(covers.save_cover, tags["picture"])
+        except storage.StoreError as e:
+            print("The song's picture was skipped:", e)
+
+    # Cloud first (if set up and under the free quota); otherwise keep the file on this computer.
+    where = "local"
+    cloud = storage.get_cloud()
+    if cloud:
+        used = db.execute("SELECT COALESCE(SUM(size), 0) FROM songs WHERE storage = 'b2'").fetchone()[0]
+        used = max(used, storage.last_usage_total())  # the real bucket size once measured (pictures, backups...)
+        if used + size <= config.quota_bytes():
+            try:
+                await run_in_threadpool(cloud.upload_file, dest, f"audio/{stored}", mimetypes.guess_type(stored)[0])
+                dest.unlink(missing_ok=True)
+                where = "b2"
+            except Exception as e:
+                print("Cloud upload failed, keeping the local copy:", e)
+
+    if where == "local" and config.require_cloud():
+        dest.unlink(missing_ok=True)  # a hosted server's disk is wiped on restart, so never keep a song there
+        raise HTTPException(507, "Cloud storage is full or unreachable, so the song was not saved. Free some space or try again later.")
+
+    cur = db.execute(
+        "INSERT INTO songs (title, artist, album, genre, duration, filename, size, storage, cover, cover_storage, file_hash)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (meta["title"], meta["artist"], meta["album"], meta["genre"], meta["duration"], stored, size, where,
+         cover[0] if cover else None, cover[1] if cover else "local", digest),
+    )
+    return to_song(get_row_or_404(db, cur.lastrowid))
+
+
+@router.post("/upload/confirm/{token}", response_model=Song, status_code=201)
+async def confirm_upload(token: str, db=Depends(get_db)):
+    """"Upload anyway" for a song that looked like one already in the library."""
+    _drop_old_pending()
+    p = PENDING.pop(token, None)
+    if p is None:
+        raise HTTPException(410, "This upload waited too long. Add the song again.")
+    return await finish_upload(db, p["dest"], p["stored"], p["size"], p["digest"], p["tags"], p["meta"])
+
+
+@router.delete("/upload/{token}", status_code=204)
+def discard_upload(token: str):
+    """"Skip" for a song that looked like one already in the library."""
+    p = PENDING.pop(token, None)
+    if p:
+        p["dest"].unlink(missing_ok=True)
+    return Response(status_code=204)
+
+
 @router.post("/upload", response_model=Song, status_code=201)
 async def upload_song(
     file: UploadFile = File(...),
@@ -196,6 +291,7 @@ async def upload_song(
     album: str = Form(""),
     genre: str = Form(""),
     duration: int = Form(0),
+    allow_similar: bool = Form(False),
     db=Depends(get_db),
 ):
     """Upload one audio file. Checks the extension, the file contents and the size."""
@@ -232,50 +328,26 @@ async def upload_song(
 
     # Read the tags inside the file: title, artist, album and the embedded movie / album picture.
     tags = await run_in_threadpool(covers.read_tags, dest)
-    cover = None
-    if tags.get("picture"):
-        try:
-            cover = await run_in_threadpool(covers.save_cover, tags["picture"])
-        except storage.StoreError as e:
-            print("The song's picture was skipped:", e)
-
-    # Cloud first (if set up and under the free quota); otherwise keep the file on this computer.
-    where = "local"
-    cloud = storage.get_cloud()
-    if cloud:
-        used = db.execute("SELECT COALESCE(SUM(size), 0) FROM songs WHERE storage = 'b2'").fetchone()[0]
-        used = max(used, storage.last_usage_total())  # the real bucket size once measured (pictures, backups...)
-        if used + size <= config.quota_bytes():
-            try:
-                await run_in_threadpool(cloud.upload_file, dest, f"audio/{stored}", mimetypes.guess_type(stored)[0])
-                dest.unlink(missing_ok=True)
-                where = "b2"
-            except Exception as e:
-                print("Cloud upload failed, keeping the local copy:", e)
-
-    if where == "local" and config.require_cloud():
-        dest.unlink(missing_ok=True)  # a hosted server's disk is wiped on restart, so never keep a song there
-        raise HTTPException(507, "Cloud storage is full or unreachable, so the song was not saved. Free some space or try again later.")
-
-    cur = db.execute(
-        "INSERT INTO songs (title, artist, album, genre, duration, filename, size, storage, cover, cover_storage, file_hash)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            # details from the file, without download-site names (see names.py)
-            clean(tags.get("title") or title.strip() or Path(original).stem, "title")[:200],
-            clean(tags.get("artist") or artist.strip() or "Unknown artist", "artist")[:200],
-            clean(tags.get("album") or album.strip() or "Unknown album", "album")[:200],
-            clean(tags.get("genre") or genre.strip() or "Unknown", "genre")[:100],
-            max(0, min(duration or tags.get("duration", 0), 86400)),
-            stored,
-            size,
-            where,
-            cover[0] if cover else None,
-            cover[1] if cover else "local",
-            digest,
-        ),
-    )
-    return to_song(get_row_or_404(db, cur.lastrowid))
+    meta = {  # details from the file, without download-site names (see names.py)
+        "title": clean(tags.get("title") or title.strip() or Path(original).stem, "title")[:200],
+        "artist": clean(tags.get("artist") or artist.strip() or "Unknown artist", "artist")[:200],
+        "album": clean(tags.get("album") or album.strip() or "Unknown album", "album")[:200],
+        "genre": clean(tags.get("genre") or genre.strip() or "Unknown", "genre")[:100],
+        "duration": max(0, min(duration or tags.get("duration", 0), 86400)),
+    }
+    if not allow_similar:
+        match = find_similar(db, meta)
+        if match:
+            _drop_old_pending()
+            token = uuid4().hex
+            PENDING[token] = {"dest": dest, "stored": stored, "size": size, "digest": digest, "tags": tags, "meta": meta, "at": time.time()}
+            raise HTTPException(409, {
+                "code": "similar", "token": token,
+                "message": f"“{meta['title']}” looks like “{match['title']}” by {match['artist']}, already in your library.",
+                "new": {k: meta[k] for k in ("title", "artist", "album", "duration")},
+                "match": {"id": match["id"], "title": match["title"], "artist": match["artist"], "album": match["album"], "duration": match["duration"]},
+            })
+    return await finish_upload(db, dest, stored, size, digest, tags, meta)
 
 
 @router.get("/{song_id}", response_model=Song)

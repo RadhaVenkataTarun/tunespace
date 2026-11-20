@@ -7,12 +7,12 @@ const songs = ['A', 'B', 'C', 'D', 'E', 'F'].map((t, i) => ({
   id: i + 1, title: t, artist: 'x', album: 'al', genre: '', duration: 100, audio_url: `/api/songs/${i + 1}/audio`,
   cover_url: null, storage: 'b2', plays: 0,
 }))
-const server = vi.hoisted(() => ({ dup: null, playlists: [], calls: [], offline: false, asleep: null }))
+const server = vi.hoisted(() => ({ dup: null, playlists: [], calls: [], offline: false, asleep: null, similar: null }))
 vi.mock('./api', () => {
   const down = () => { if (server.offline) throw new Error('server not reachable') }
   const api = {
     get: async (p) => { server.calls.push(['get', p]); return p === '/songs' ? songs : p === '/playlists' ? server.playlists : p.startsWith('/songs/duplicate-check') ? { duplicate: server.dup } : p === '/storage' ? null : [] },
-    post: async (p) => { server.calls.push(['post', p]); return p === '/auth/media-token' ? { media_token: 'm2' } : {} },
+    post: async (p) => { server.calls.push(['post', p]); return p === '/auth/media-token' ? { media_token: 'm2' } : p.startsWith('/songs/upload/confirm/') ? { id: 77, title: 'Kesariya', artist: 'Arijit', audio_url: '/api/songs/77/audio' } : {} },
     put: async (p) => {
       server.calls.push(['put', p])
       const m = p.match(/^\/playlists\/(\d+)\/songs\/(\d+)$/)
@@ -20,8 +20,12 @@ vi.mock('./api', () => {
       return {}
     },
     putJson: async (p, body) => { server.calls.push(['putJson', p, body]); return { ...server.playlists[0], song_ids: body.song_ids } },
-    del: async () => ({}), patch: async () => ({}), send: async () => ({}),
-    upload: async (p) => { server.calls.push(['upload', p]); return {} },
+    del: async (p) => { server.calls.push(['del', p]); return {} }, patch: async () => ({}), send: async () => ({}),
+    upload: async (p) => {
+      server.calls.push(['upload', p])
+      if (server.similar) throw Object.assign(new Error('looks the same'), { status: 409, detail: server.similar })
+      return {}
+    },
   }
   for (const k of Object.keys(api)) { const f = api[k]; api[k] = async (...a) => { if (server.asleep) await server.asleep; down(); return f(...a) } }
   return { API_ORIGIN: 'http://api', mediaUrl: (u) => u + '?mt=1', getAuth: () => ({ token: 't' }), saveAuth: () => {}, api }
@@ -78,7 +82,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); removeFakeCaches() })
 beforeEach(async () => {
   localStorage.clear(); resetMemory(); audios = []; hidden = false; failing = () => false
   ua = 'Mozilla/5.0 (Linux; Android 10; K) Chrome/157 Mobile'
-  server.dup = null; server.calls = []; server.playlists = []; server.offline = false; server.asleep = null
+  server.dup = null; server.calls = []; server.playlists = []; server.offline = false; server.asleep = null; server.similar = null
   globalThis.fetch.mockClear()
   render(<PlayerProvider><Grab /></PlayerProvider>)
   await wait(30)
@@ -237,6 +241,30 @@ describe('screen off (Android)', () => {
 })
 
 describe('uploads', () => {
+  const similar = { code: 'similar', token: 'tok1', new: { title: 'Kesariya' }, match: { id: 1, title: 'Kesariya', artist: 'Arijit Singh', duration: 268 } }
+  const file = () => new File([new Uint8Array([9, 9, 9])], 'Kesariya - SenSongs.mp3', { type: 'audio/mpeg' })
+  // like a real browser: measuring the picked file's length reports it
+  const realAudio = globalThis.Audio
+  beforeEach(() => {
+    globalThis.Audio = function () { const el = { preload: '', duration: 268 }; Object.defineProperty(el, 'src', { set() { setTimeout(() => el.onloadedmetadata?.(), 0) } }); return el }
+  })
+  afterEach(() => { globalThis.Audio = realAudio })
+  it('the same song from another site: you choose "Upload anyway"', async () => {
+    server.similar = similar
+    window.confirm = vi.fn(() => true)
+    await act(async () => { await ctx.addFiles([file()]) })
+    expect(window.confirm.mock.calls[0][0]).toMatch(/looks like a song already in your library[\s\S]*Arijit Singh \(4:28\)[\s\S]*Upload it anyway/)
+    expect(server.calls).toContainEqual(['post', '/songs/upload/confirm/tok1'])
+    expect(ctx.songs.some((s) => s.id === 77)).toBe(true)
+  })
+  it('the same song from another site: you choose to skip it', async () => {
+    server.similar = similar
+    window.confirm = vi.fn(() => false)
+    await act(async () => { await ctx.addFiles([file()]) })
+    expect(server.calls).toContainEqual(['del', '/songs/upload/tok1'])
+    expect(ctx.notice).toMatch(/Skipped 1 song[\s\S]*looks like “Kesariya”/)
+  })
+
   it('a song already in the library is skipped without uploading', async () => {
     server.dup = { id: 1, title: 'A', artist: 'x' }
     const f = new File([new Uint8Array([1, 2, 3])], 'A copy.mp3', { type: 'audio/mpeg' })

@@ -57,3 +57,22 @@ def cleaned_fields(row: dict) -> dict:
         if new and new != row.get(field):
             out[field] = new
     return out
+
+
+def split_artists(text: str | None) -> list[str]:
+    """"Sid Sriram, Shreya Ghoshal & X feat. Y" -> ["Sid Sriram", "Shreya Ghoshal", "X", "Y"] (same rule as the app)."""
+    out, seen = [], set()
+    for part in re.split(r"\s*(?:,|&|/|;|\bfeat\.?(?=\s)|\bft\.?(?=\s)|\bfeaturing\b)\s*", text or "", flags=re.I):
+        name = part.strip()
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append(name)
+    return out
+
+
+def comparable_title(text: str | None) -> str:
+    """A title reduced for comparing: no site names, no brackets like "(From X)" or "(Telugu)", no punctuation."""
+    t = (clean(text, "title") or "").lower()
+    t = re.sub(r"[\(\[][^)\]]*[\)\]]", " ", t)
+    t = re.sub(r"[^\w\s]", " ", t)
+    return re.sub(r"\s+", " ", t).strip()

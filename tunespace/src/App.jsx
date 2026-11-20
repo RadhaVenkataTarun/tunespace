@@ -5,6 +5,8 @@ import BottomNav from './components/BottomNav'
 import LibraryPanel from './components/LibraryPanel'
 import NowPlayingPanel from './components/NowPlayingPanel'
 import { getAuth } from './api'
+import { SelectionProvider, useSelection } from './selection'
+import SelectionBar from './components/SelectionBar'
 import PlayerBar from './components/PlayerBar'
 import QueuePanel from './components/QueuePanel'
 import EditSong from './components/EditSong'
@@ -14,6 +16,10 @@ import { usePlayer } from './player'
 import { Home, MyLibrary, Albums, Artists, Playlists, Favourites, Recent, SettingsPage, PlaylistDetail, SearchPage } from './pages'
 
 export default function App() {
+  return <SelectionProvider><Shell /></SelectionProvider>
+}
+
+function Shell() {
   const ctx = usePlayer()
   const [offline, setOffline] = useState(!navigator.onLine)
   const [offlineSmall, setOfflineSmall] = useState(false) // the Offline bar was closed: show only a small tag
@@ -22,6 +28,8 @@ export default function App() {
   const toggleSide = () => setSide((v) => { try { localStorage.setItem('tunespace_side', v ? 'off' : 'on') } catch {} return !v })
   const user = getAuth()?.username || ''
   const showSide = side && ctx.current?.id && ctx.queue.length > 0
+  const sel = useSelection()
+  useEffect(() => { sel.clear() }, [pathname]) // a new page starts with nothing selected
   useEffect(() => {
     const on = () => setOffline(false), off = () => setOffline(true)
     window.addEventListener('online', on); window.addEventListener('offline', off)
@@ -111,6 +119,7 @@ export default function App() {
       {ctx.queueOpen && <QueuePanel ctx={ctx} />}
       {ctx.editing && <EditSong key={ctx.editing.id} ctx={ctx} />}
       {ctx.nowOpen && <NowPlaying ctx={ctx} />}
+      <SelectionBar ctx={ctx} />
       <PlayerBar ctx={ctx} sideOpen={!!showSide} onToggleSide={toggleSide} />
       <BottomNav ctx={ctx} />
     </div>
