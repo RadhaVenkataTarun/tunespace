@@ -1,6 +1,7 @@
 import { Heart, X, ListMusic } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import Cover from './Cover'
+import Lyrics from './Lyrics'
 import { albumGroups, splitArtists } from '../data'
 
 // Right-hand panel on wide screens: the song that is playing (or paused), and what comes next.
@@ -35,7 +36,12 @@ export default function NowPlayingPanel({ ctx, onClose }) {
         return <p className="mt-3 truncate text-sm text-mute">From {g ? <Link to={`/album/${encodeURIComponent(g.key)}`} className="text-ink hover:underline">{s.album}</Link> : <span className="text-ink">{s.album}</span>}</p>
       })()}
 
-      <div className="mt-6 rounded-xl bg-raised p-4">
+      <div className="mt-6 rounded-xl bg-accent/15 p-4">
+        <p className="mb-2 font-bold">Lyrics</p>
+        <Lyrics ctx={ctx} song={s} />
+      </div>
+
+      <div className="mt-4 rounded-xl bg-raised p-4">
         <div className="mb-2 flex items-center justify-between gap-2">
           <p className="font-bold">Next in queue</p>
           <button onClick={() => ctx.setQueueOpen(true)} className="text-sm font-semibold text-mute hover:text-ink">Open queue</button>

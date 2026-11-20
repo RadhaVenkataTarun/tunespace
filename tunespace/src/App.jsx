@@ -14,7 +14,7 @@ import EditSong from './components/EditSong'
 import NowPlaying from './components/NowPlaying'
 import SearchBar from './components/SearchBar'
 import { usePlayer } from './player'
-import { Home, MyLibrary, Albums, Artists, Playlists, Favourites, Recent, SettingsPage, PlaylistDetail, SearchPage, ArtistPage, AlbumPage } from './pages'
+import { Home, MyLibrary, Albums, Artists, Playlists, Favourites, Recent, SettingsPage, PlaylistDetail, SearchPage, ArtistPage, AlbumPage, SmartPage, StatsPage } from './pages'
 
 export default function App() {
   return <SelectionProvider><Shell /></SelectionProvider>
@@ -77,6 +77,8 @@ function Shell() {
           <Route path="/playlists/:id" element={<PlaylistDetail ctx={ctx} />} />
           <Route path="/artist/:name" element={<ArtistPage ctx={ctx} />} />
           <Route path="/album/:albumKey" element={<AlbumPage ctx={ctx} />} />
+          <Route path="/smart/:kind" element={<SmartPage ctx={ctx} />} />
+          <Route path="/stats" element={<StatsPage ctx={ctx} />} />
           <Route path="/favourites" element={<Favourites ctx={ctx} />} />
           <Route path="/recent" element={<Recent ctx={ctx} />} />
           <Route path="/settings" element={<SettingsPage ctx={ctx} />} />

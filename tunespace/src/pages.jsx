@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check, ArrowDownCircle, Shuffle, ImagePlus, X } from 'lucide-react'
+import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check, ArrowDownCircle, Shuffle, ImagePlus, X, Repeat2, History, Sparkles } from 'lucide-react'
 import { albumGroups, artistGroups } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth, API_ORIGIN } from './api'
-import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY, KEEPALIVE_KEY, isAndroid } from './player'
+import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY, KEEPALIVE_KEY, isAndroid, eqSettings, saveEq, eqRunning } from './player'
 import { supported as phoneCacheWorks, cacheSettings, saveCacheSettings, cacheUsage, clearCache, removeOld, SIZE_CHOICES, DAY_CHOICES } from './songCache'
 import AddSongs from './components/AddSongs'
 import Cover from './components/Cover'
@@ -13,6 +13,7 @@ import InstallApp from './components/InstallApp'
 import { useGlowOnce } from './components/SearchBar'
 import PlaylistCover from './components/PlaylistCover'
 import { SHORTCUTS } from './components/Shortcuts'
+import { SMART, useSmart } from './smart'
 
 const Title = ({ children, sub }) => (
   <header className="mb-6">
@@ -113,6 +114,46 @@ function PlaylistTiles({ ctx }) {
   )
 }
 
+const SMART_ICON = { 'on-repeat': Repeat2, forgotten: History, 'never-played': Sparkles }
+const smartArt = (kind, className) => {
+  const I = SMART_ICON[kind]
+  return <div className={`grid place-items-center rounded-lg bg-gradient-to-br from-accent/80 to-accent/20 text-bg ${className}`}><I className="h-2/5 w-2/5" /></div>
+}
+
+function MadeForYou({ ctx }) {
+  const lists = useSmart(ctx.online)
+  if (!lists) return null
+  const byId = new Map(ctx.songs.map((s) => [s.id, s]))
+  return (
+    <>
+      <H2>Made for you</H2>
+      <Grid>
+        {Object.entries(SMART).map(([kind, m]) => {
+          const list = (lists[m.key] || []).map((id) => byId.get(id)).filter(Boolean)
+          return <Card key={kind} title={m.title} sub={`${list.length} songs`} to={`/smart/${kind}`} art={smartArt(kind, 'w-full aspect-square')}
+            onPlay={list.length ? () => ctx.play(list[0], list) : null} />
+        })}
+      </Grid>
+    </>
+  )
+}
+
+export function SmartPage({ ctx }) {
+  const { kind } = useParams()
+  const m = SMART[kind]
+  const lists = useSmart(ctx.online)
+  if (!m) return (<><Title>Not found</Title><Link to="/" className="font-semibold text-accent">Home</Link></>)
+  const byId = new Map(ctx.songs.map((s) => [s.id, s]))
+  const list = (lists?.[m.key] || []).map((id) => byId.get(id)).filter(Boolean)
+  return (
+    <>
+      <CollectionHeader ctx={ctx} kind="Made for you" title={m.title} sub={`${m.sub} · ${list.length} songs`} list={list}
+        art={smartArt(kind, 'h-40 w-40 shrink-0 shadow-xl md:h-48 md:w-48')} />
+      {list.length ? <SongList list={list} ctx={ctx} showPlays={kind !== 'never-played'} /> : <Empty>{lists ? m.empty : 'Connect to the internet to work this out.'}</Empty>}
+    </>
+  )
+}
+
 // The playlists and albums of the songs you played most recently.
 function JumpBackIn({ ctx }) {
   const albums = albumGroups(ctx.songs)
@@ -164,6 +205,7 @@ export function Home({ ctx }) {
       <H2>Your playlists</H2>
       <PlaylistTiles ctx={ctx} />
       <JumpBackIn ctx={ctx} />
+      <MadeForYou ctx={ctx} />
       <H2>Recently added</H2>
       <SongList list={recentlyAdded(songs, 5)} ctx={ctx} />
       <H2>Most played</H2>
@@ -312,6 +354,93 @@ export function AlbumPage({ ctx }) {
         {singers.map((n, i) => <span key={n}><Link to={`/artist/${encodeURIComponent(n)}`} className="font-semibold hover:underline">{n}</Link>{i < singers.length - 1 ? ',' : ''}</span>)}
       </p>
       <SongList list={list} ctx={ctx} />
+    </>
+  )
+}
+
+const hm = (sec) => { const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min` }
+const PERIOD_NAMES = { week: 'This week', month: 'This month', year: 'This year', all: 'All time' }
+
+export function StatsPage({ ctx }) {
+  const [period, setPeriod] = useState('month')
+  const [st, setSt] = useState(null)
+  const [err, setErr] = useState('')
+  useEffect(() => {
+    setErr('')
+    api.get(`/stats?period=${period}&tz=${-new Date().getTimezoneOffset()}`).then(setSt).catch((e) => setErr(e.message))
+  }, [period, ctx.online])
+  const byId = new Map(ctx.songs.map((s) => [s.id, s]))
+  const top = (st?.top_songs || []).map((x) => ({ ...byId.get(x.id), plays: x.plays })).filter((s) => s.id)
+  const peak = Math.max(1, ...(st?.timeline || []).map((d) => d.seconds))
+  const label = (l) => (l.length === 10 ? new Date(`${l}T12:00`).toLocaleDateString(undefined, period === 'week' ? { weekday: 'short' } : { day: 'numeric' })
+    : new Date(`${l}-15T12:00`).toLocaleDateString(undefined, { month: 'short' }))
+  const box = 'rounded-xl bg-raised p-4'
+  return (
+    <>
+      <Title sub="From every song you listened to for 30 seconds or more">Your stats</Title>
+      <div className="mb-5 flex flex-wrap gap-2">
+        {Object.entries(PERIOD_NAMES).map(([k, n]) => (
+          <button key={k} onClick={() => setPeriod(k)} aria-pressed={period === k}
+            className={`rounded-full px-4 py-1.5 text-sm font-semibold ${period === k ? 'bg-ink text-bg' : 'bg-raised hover:bg-line'}`}>{n}</button>
+        ))}
+      </div>
+      {err && <Empty>{ctx.online === false ? 'Stats need an internet connection.' : `Could not load your stats: ${err}`}</Empty>}
+      {st && !err && (
+        <>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            {[['Listening time', hm(st.seconds)], ['Plays', st.plays], ['Songs', st.songs], ['Singers', st.singers]].map(([k, v]) => (
+              <div key={k} className={box}><p className="text-sm text-mute">{k}</p><p className="mt-1 text-2xl font-extrabold tabular-nums">{v}</p></div>
+            ))}
+          </div>
+          {!st.plays ? (
+            <Empty>No listening in this period yet.{st.history_since ? '' : ' Your history started with this update: play some songs and come back.'}</Empty>
+          ) : (
+            <>
+              <H2>{period === 'week' || period === 'month' ? 'Listening per day' : 'Listening per month'}</H2>
+              <div className={`${box} overflow-x-auto`}>
+                <div className="flex h-40 min-w-[18rem] items-end gap-1">
+                  {st.timeline.map((d) => (
+                    <div key={d.label} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1" title={`${d.label}: ${hm(d.seconds)}`}>
+                      <div className="w-full rounded-t bg-accent" style={{ height: `${(d.seconds / peak) * 100}%`, minHeight: d.seconds ? 3 : 0 }} />
+                      {(st.timeline.length <= 12 || st.timeline.indexOf(d) % 5 === 0) && <span className="text-[10px] text-mute">{label(d.label)}</span>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="mt-2 grid gap-6 lg:grid-cols-2">
+                <div>
+                  <H2>Top songs</H2>
+                  <SongList list={top} ctx={ctx} showPlays />
+                </div>
+                <div>
+                  <H2>Top singers</H2>
+                  <ol className="space-y-1">
+                    {st.top_singers.map((a, i) => (
+                      <li key={a.name}><Link to={`/artist/${encodeURIComponent(a.name)}`} className="flex items-center justify-between gap-3 rounded-lg p-2 hover:bg-raised">
+                        <span className="min-w-0 truncate"><span className="mr-3 inline-block w-5 text-right text-mute tabular-nums">{i + 1}</span><span className="font-semibold">{a.name}</span></span>
+                        <span className="shrink-0 text-sm text-mute tabular-nums">{a.plays} plays</span>
+                      </Link></li>
+                    ))}
+                  </ol>
+                  <H2>Top albums</H2>
+                  <ol className="space-y-1">
+                    {st.top_albums.map((a, i) => {
+                      const s = byId.get(a.song_id)
+                      return (
+                        <li key={a.name} className="flex items-center justify-between gap-3 rounded-lg p-2">
+                          <span className="flex min-w-0 items-center gap-3"><span className="w-5 shrink-0 text-right text-mute tabular-nums">{i + 1}</span>
+                            <Cover hue={s?.hue} src={s?.cover} className="h-10 w-10" /><span className="truncate font-semibold">{a.name}</span></span>
+                          <span className="shrink-0 text-sm text-mute tabular-nums">{a.plays} plays</span>
+                        </li>
+                      )
+                    })}
+                  </ol>
+                </div>
+              </div>
+            </>
+          )}
+        </>
+      )}
     </>
   )
 }
@@ -557,6 +686,7 @@ export function SettingsPage({ ctx }) {
       </section>
       <PhoneSongsSetting />
       <CrossfadeSetting />
+      <EqualizerSetting ctx={ctx} />
       <DuplicatesSetting ctx={ctx} />
       <CleanNamesSetting ctx={ctx} />
       <section className="mt-6 hidden max-w-xl rounded-xl bg-surface p-5 md:block">
@@ -726,6 +856,53 @@ function PhoneSongsSetting() {
         <p className="mt-2 text-sm"><b className="tabular-nums">{use.pinnedCount}</b> song{use.pinnedCount === 1 ? '' : 's'} · <b className="tabular-nums">{bytes(use.pinnedBytes)}</b></p>
         <button onClick={clearDownloads} disabled={!use.pinnedCount && !use.count} className="mt-3 rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-50">Remove everything from this phone</button>
       </div>
+    </section>
+  )
+}
+
+const EQ_PRESETS = { Flat: [0, 0, 0], 'Bass boost': [6, 0, -1], Vocals: [-2, 4, 2], Treble: [-1, 0, 5], Loudness: [5, -1, 4] }
+function EqualizerSetting({ ctx }) {
+  const [set, setSet] = useState(eqSettings)
+  const change = (v) => { const next = { ...set, ...v }; setSet(next); saveEq(next) }
+  const running = eqRunning()
+  const works = canFadeVolume() // iPhones and iPads do not allow it
+  const corsOk = ctx.fastSwitch !== 'blocked'
+  const needsRestart = set.on !== running
+  const slider = (key, name) => (
+    <label className="block text-sm">
+      <span className="flex justify-between"><span className="font-semibold">{name}</span><span className="tabular-nums text-mute">{set[key] > 0 ? '+' : ''}{set[key]} dB</span></span>
+      <input type="range" min="-12" max="12" step="1" value={set[key]} disabled={!set.on} onChange={(e) => change({ [key]: +e.target.value })} className="mt-1 w-full disabled:opacity-40" />
+    </label>
+  )
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <label className="flex items-start justify-between gap-4">
+        <span>
+          <span className="block font-bold">Equalizer</span>
+          <span className="mt-1 block text-sm text-mute">Change bass, middle and treble. Optional and off unless you switch it on.</span>
+        </span>
+        <input type="checkbox" checked={set.on} disabled={!works || (!set.on && !corsOk)} onChange={(e) => change({ on: e.target.checked })} className="mt-1 h-5 w-5 shrink-0 accent-accent" />
+      </label>
+      {!works && <p className="mt-2 text-sm text-mute">Not available on iPhone and iPad.</p>}
+      {works && !corsOk && !set.on && <p className="mt-2 text-sm text-mute">Needs the same Backblaze setting as “Load ahead” (see Playing with the screen off).</p>}
+      {needsRestart && (
+        <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-accent/15 p-3 text-sm">
+          <span>{set.on ? 'Restart the app to switch the equalizer on.' : 'Restart the app to switch the equalizer off completely.'}</span>
+          <button onClick={() => window.location.reload()} className="shrink-0 rounded-full bg-accent px-4 py-1.5 font-bold text-bg">Restart</button>
+        </div>
+      )}
+      {set.on && (
+        <>
+          <div className="mt-4 space-y-3">{slider('bass', 'Bass')}{slider('mid', 'Middle')}{slider('treble', 'Treble')}</div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {Object.entries(EQ_PRESETS).map(([n, [bass, mid, treble]]) => (
+              <button key={n} onClick={() => change({ bass, mid, treble })}
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${set.bass === bass && set.mid === mid && set.treble === treble ? 'bg-ink text-bg' : 'bg-raised hover:bg-line'}`}>{n}</button>
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-mute">On a phone, test it with the screen off: on some phones sound processing pauses when the screen is locked. If the music stops between songs or when locked, switch the equalizer off.</p>
+        </>
+      )}
     </section>
   )
 }

@@ -47,6 +47,14 @@ const silentWav = (secs = 20, rate = 8000) => { // 20 s of digital silence (8-bi
   return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))
 }
 
+// Equalizer (optional, off by default): bass / middle / treble in decibels. Switching it on or off takes effect
+// when the app restarts, so with it off the normal playback path is untouched.
+export const EQ_KEY = 'tunespace_eq'
+export const eqSettings = () => { try { return { on: false, bass: 0, mid: 0, treble: 0, ...JSON.parse(localStorage.getItem(EQ_KEY) || '{}') } } catch { return { on: false, bass: 0, mid: 0, treble: 0 } } }
+export const saveEq = (v) => { try { localStorage.setItem(EQ_KEY, JSON.stringify({ ...eqSettings(), ...v })) } catch {} window.dispatchEvent(new Event('tunespace-eq')) }
+const eqAtStart = typeof window !== 'undefined' && eqSettings().on && !!(window.AudioContext || window.webkitAudioContext)
+export const eqRunning = () => eqAtStart
+
 // Crossfade length in seconds (0 = off), set in Settings.
 export const CROSSFADE_KEY = 'tunespace_crossfade'
 const fadeSecs = () => { try { const n = Number(localStorage.getItem(CROSSFADE_KEY)); return n > 0 && n <= 12 ? n : 0 } catch { return 0 } }
@@ -129,6 +137,7 @@ export function PlayerProvider({ children }) {
   // ONE audio player for the whole app. Phones keep the lock-screen controls and background playback alive best this way.
   const [audio] = useState(() => {
     const el = new Audio()
+    if (eqAtStart) el.crossOrigin = 'anonymous' // the equalizer can only change sound it is allowed to read
     el.preload = 'auto'
     el.setAttribute('playsinline', '')
     el.style.display = 'none'
@@ -773,6 +782,34 @@ export function PlayerProvider({ children }) {
     setNotice(e ? 'Your phone paused the music. Tap Play to continue.' : `Could not load “${s.title}”. Check your connection and tap Play to try again.`)
   }
 
+  // ---------- Equalizer ----------
+  const eq = useRef(null)
+  const applyEq = () => {
+    const e = eq.current, set = eqSettings()
+    if (!e) return
+    e.bass.gain.value = set.on ? set.bass : 0; e.mid.gain.value = set.on ? set.mid : 0; e.treble.gain.value = set.on ? set.treble : 0
+  }
+  const startEq = () => { // on the first Play (browsers only allow sound processing after a tap)
+    if (!eqAtStart) return
+    if (eq.current) { if (eq.current.c.state === 'suspended') eq.current.c.resume().catch(() => {}); return }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext
+      const c = new AC()
+      const src = c.createMediaElementSource(audio)
+      const band = (type, frequency) => { const f = c.createBiquadFilter(); f.type = type; f.frequency.value = frequency; if (type === 'peaking') f.Q.value = 0.9; return f }
+      const bass = band('lowshelf', 120), mid = band('peaking', 1000), treble = band('highshelf', 7000)
+      src.connect(bass); bass.connect(mid); mid.connect(treble); treble.connect(c.destination)
+      eq.current = { c, bass, mid, treble }
+      applyEq()
+      log('equalizer on')
+    } catch (e) { log('the equalizer could not start', e?.name || 'error') }
+  }
+  useEffect(() => {
+    const on = () => applyEq()
+    window.addEventListener('tunespace-eq', on)
+    return () => window.removeEventListener('tunespace-eq', on)
+  }, [])
+
   // ---------- Crossfade ----------
   const endFade = () => {
     const f = fade.current
@@ -1179,7 +1216,7 @@ export function PlayerProvider({ children }) {
         }
         syncPosition(audio)
       },
-      play: () => { keepAlive(true); pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
+      play: () => { startEq(); keepAlive(true); pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
       pause: () => {
         // A song reaching its end also fires "pause". The next song starts straight away, so the lock screen
         // keeps saying "playing"; otherwise the phone may remove the media notification in between.

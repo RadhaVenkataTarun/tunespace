@@ -22,7 +22,7 @@ afterEach(() => cleanup())
 
 it('shows Liked Songs and the shortcuts pinned first, then playlists played most recently', () => {
   render(<MemoryRouter><LibraryPanel ctx={ctx()} /></MemoryRouter>)
-  expect(names()).toEqual(['Liked Songs', 'All songs', 'Recently played', 'Vibe', 'Melody', 'Bgm Songs'])
+  expect(names()).toEqual(['Liked Songs', 'All songs', 'Recently played', 'Your stats', 'Vibe', 'Melody', 'Bgm Songs'])
   expect(screen.getAllByText('Playlist • tarun').length).toBe(4)
 })
 
@@ -42,7 +42,7 @@ it('chips show artists or albums; sorting and searching work', () => {
   fireEvent.click(screen.getByLabelText('Show everything'))
   fireEvent.click(screen.getByText('Recents'))
   fireEvent.click(screen.getByText('Alphabetical'))
-  expect(names().slice(3)).toEqual(['Bgm Songs', 'Melody', 'Vibe'])
+  expect(names().slice(4)).toEqual(['Bgm Songs', 'Melody', 'Vibe'])
   fireEvent.click(screen.getByLabelText('Search your library'))
   fireEvent.change(screen.getByLabelText('Search in Your Library'), { target: { value: 'mel' } })
   expect(names()).toEqual(['Melody'])

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useLocation } from 'react-router-dom'
-import { Plus, Search, X, Pin, Library, Clock, ArrowUpDown, Check } from 'lucide-react'
+import { Plus, Search, X, Pin, Library, Clock, ArrowUpDown, Check, ChartColumn } from 'lucide-react'
 import { getAuth } from '../api'
 import { albumGroups, artistGroups } from '../data'
 import Cover from './Cover'
@@ -53,6 +53,7 @@ export default function LibraryPanel({ ctx, mobile = false }) {
     { key: 'liked', to: '/favourites', title: 'Liked Songs', sub: `Playlist • ${user}`, liked: true, pin: true },
     { key: 'all', to: '/library', title: 'All songs', sub: `${ctx.songs.length} songs`, icon: Library, pin: true },
     { key: 'recent', to: '/recent', title: 'Recently played', sub: 'Your history', icon: Clock, pin: true },
+    { key: 'stats', to: '/stats', title: 'Your stats', sub: 'Listening time, top songs and singers', icon: ChartColumn, pin: true },
   ]
   let items = show === 'artists' ? ordered(artists) : show === 'albums' ? ordered(albums) : [...(show ? [] : pinned), ...ordered(playlists)]
   if (show === 'playlists') items = [pinned[0], ...items]
