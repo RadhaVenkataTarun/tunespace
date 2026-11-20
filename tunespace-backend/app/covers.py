@@ -47,13 +47,31 @@ def save_cover(data: bytes) -> tuple[str, str] | None:
 
 
 def release_cover(db, name: str | None, where: str):
-    """Deletes a picture file once no song uses it any more."""
-    if not name or db.execute("SELECT COUNT(*) FROM songs WHERE cover = ?", (name,)).fetchone()[0]:
+    """Deletes a picture file once no song and no playlist uses it any more."""
+    if not name or db.execute(
+        "SELECT (SELECT COUNT(*) FROM songs WHERE cover = ?) + (SELECT COUNT(*) FROM playlists WHERE cover = ?)", (name, name)
+    ).fetchone()[0]:
         return
     try:
         storage.delete_stored(where, f"covers/{name}", database.COVER_DIR / name)
     except storage.DeleteError as e:
         print("Could not delete a picture file:", e)
+
+
+def serve(name: str, where: str):
+    """The response that shows a stored picture: a short-lived cloud link, or the file on this computer."""
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse, RedirectResponse
+    headers = {"Cache-Control": "private, max-age=86400"}
+    if where == "b2":
+        cloud = storage.get_cloud()
+        if cloud is None:
+            raise HTTPException(503, "Cloud storage is not set up on this server.")
+        return RedirectResponse(cloud.presign_get(f"covers/{name}"), status_code=307, headers=headers)
+    path = database.COVER_DIR / name
+    if not path.is_file():
+        raise HTTPException(404, "Picture file not found")
+    return FileResponse(path, media_type=TYPES.get(path.suffix, "application/octet-stream"), headers=headers)
 
 
 def _picture(f):

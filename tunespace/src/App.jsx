@@ -5,6 +5,7 @@ import BottomNav from './components/BottomNav'
 import LibraryPanel from './components/LibraryPanel'
 import NowPlayingPanel from './components/NowPlayingPanel'
 import { getAuth } from './api'
+
 import { SelectionProvider, useSelection } from './selection'
 import SelectionBar from './components/SelectionBar'
 import { useShortcuts, ShortcutsHelp } from './components/Shortcuts'
@@ -32,6 +33,12 @@ function Shell() {
   const sel = useSelection()
   useEffect(() => { sel.clear() }, [pathname]) // a new page starts with nothing selected
   const [help, setHelp] = useState(false)
+  const [updateReady, setUpdateReady] = useState(false)
+  useEffect(() => {
+    const ready = () => setUpdateReady(true)
+    window.addEventListener('tunespace-update-ready', ready)
+    return () => window.removeEventListener('tunespace-update-ready', ready)
+  }, [])
   useShortcuts(ctx, setHelp) // keyboard shortcuts (computers); "?" shows them
   useEffect(() => {
     const on = () => setOffline(false), off = () => setOffline(true)
@@ -126,6 +133,15 @@ function Shell() {
       {ctx.queueOpen && <QueuePanel ctx={ctx} />}
       {ctx.editing && <EditSong key={ctx.editing.id} ctx={ctx} />}
       {ctx.nowOpen && <NowPlaying ctx={ctx} />}
+      {updateReady && (
+        <div role="status" className="fixed z-50 top-3 inset-x-3 md:left-auto md:right-6 md:w-96 flex items-center justify-between gap-3 rounded-xl border border-accent bg-raised px-4 py-3 text-sm shadow-2xl">
+          <span><b>A new version of TuneSpace is ready.</b></span>
+          <span className="flex shrink-0 gap-1">
+            <button onClick={() => window.location.reload()} className="rounded-full bg-accent px-3 py-1.5 font-bold text-bg">Restart</button>
+            <button onClick={() => setUpdateReady(false)} aria-label="Later" className="px-2 text-mute hover:text-ink">✕</button>
+          </span>
+        </div>
+      )}
       <SelectionBar ctx={ctx} />
       <ShortcutsHelp open={help} onClose={() => setHelp(false)} />
       <PlayerBar ctx={ctx} sideOpen={!!showSide} onToggleSide={toggleSide} />

@@ -9,7 +9,7 @@ from .db import init_db
 from .dbsync import dbsync, restore_if_missing
 from .auth import require_user
 from .routers import auth as auth_router
-from .routers import health, library, playlists, songs
+from .routers import health, library, playlists, songs, stats
 
 
 @asynccontextmanager
@@ -51,8 +51,8 @@ async def back_up_after_changes(request, call_next):
 
 
 # Open: health check, login, and the audio stream (which checks its own media token).
-for r in (health.router, auth_router.router, songs.audio_router):
+for r in (health.router, auth_router.router, songs.audio_router, playlists.cover_router):
     app.include_router(r, prefix="/api")
 # Everything else needs a logged-in user.
-for r in (songs.router, playlists.router, library.router):
+for r in (songs.router, playlists.router, library.router, stats.router):
     app.include_router(r, prefix="/api", dependencies=[Depends(require_user)])

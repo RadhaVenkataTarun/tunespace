@@ -13,10 +13,12 @@ const filesOf = (html) => [...new Set([...html.matchAll(/(?:src|href)="(\/assets
 async function storeApp(pageResponse) {
   const html = await pageResponse.clone().text()
   const c = await caches.open(CACHE)
+  const before = await c.match('/').then((r) => (r ? r.text() : null))
   const missing = []
   for (const url of filesOf(html)) if (!(await c.match(url))) missing.push(url)
   await c.addAll(missing)
   await c.put('/', pageResponse)
+  return before !== null && before !== html // a newer version was stored
 }
 
 self.addEventListener('install', (e) => {
@@ -47,7 +49,9 @@ self.addEventListener('fetch', (e) => {
   // disappears sooner), while the newest version is fetched in the background and stored for the next opening.
   if (req.mode === 'navigate') {
     const update = fetch(req).then(async (res) => {
-      if (res.ok) await storeApp(res.clone())
+      if (res.ok && await storeApp(res.clone())) { // tell the open app: "a new version is ready"
+        for (const client of await self.clients.matchAll({ type: 'window' })) client.postMessage({ type: 'tunespace-update' })
+      }
       return res
     })
     e.waitUntil(update.catch(() => {}))

@@ -32,6 +32,7 @@ class PlaylistIn(BaseModel):
 class Playlist(PlaylistIn):
     id: int
     song_ids: list[int] = []
+    cover_url: str | None = None  # your own picture for the playlist (otherwise the app shows its songs' pictures)
 
 
 class PlaylistOrder(BaseModel):

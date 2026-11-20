@@ -70,6 +70,9 @@ function Gate() {
 // The service worker makes the app installable and available offline. It is only used in the built app.
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.type === 'tunespace-update') window.dispatchEvent(new Event('tunespace-update-ready'))
+  })
 }
 
 function Root() {

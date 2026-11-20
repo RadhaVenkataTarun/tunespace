@@ -14,6 +14,7 @@ import { useGlowOnce } from './components/SearchBar'
 import PlaylistCover from './components/PlaylistCover'
 import { SHORTCUTS } from './components/Shortcuts'
 import { SMART, useSmart } from './smart'
+import { buildLabel, loadLatest } from './version'
 
 const Title = ({ children, sub }) => (
   <header className="mb-6">
@@ -704,6 +705,12 @@ export function SettingsPage({ ctx }) {
       <BackupSetting ctx={ctx} />
       <FastSwitchSetting ctx={ctx} />
       <PlaybackLog />
+      <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+        <p className="font-bold">App version</p>
+        <p className="mt-1 text-sm text-mute">This device runs the version built on <b className="text-ink">{buildLabel()}</b>. After you publish an update, it should show the new date.</p>
+        <button onClick={loadLatest} disabled={!ctx.online} className="mt-3 rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-50">Get the latest version</button>
+        <p className="mt-2 text-xs text-mute">Reloads the app from the server. Your songs on this device, downloads and login are kept.</p>
+      </section>
       <IntroSetting />
       <InstallApp />
       <AccountSection />

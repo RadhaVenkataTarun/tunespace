@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { api, API_ORIGIN, mediaUrl, getAuth, saveAuth } from './api'
 import { resize } from './components/EditSong'
+import { BUILD_TIME } from './version'
 import { isCached, getCached, putCached, touchCached, removeCached, tidyCache, cacheSettings, onCacheChange, cachedIds, pinnedIds, setPinned, isPinned, putCover, hasCover } from './songCache'
 import { saveLibrary, loadLibrary, queueChange, sendWaiting, isOfflineError, downloadedLists, setListDownloaded } from './offline'
 
@@ -120,7 +121,7 @@ const setSessionInfo = (s) => {
 const logDevice = () => {
   const installed = window.matchMedia?.('(display-mode: standalone)').matches ? 'installed app' : 'browser tab'
   const ua = navigator.userAgent.replace(/^Mozilla\/5\.0 /, '').slice(0, 160)
-  log('device', `${installed}; play mode: ${streamOnly() ? 'stream' : 'memory'}; crossfade: ${fadeSecs() || 'off'}; keep-alive: ${keepAliveOn() ? 'on' : 'off'}; ${ua}`)
+  log('device', `version ${BUILD_TIME || 'development'}; ${installed}; play mode: ${streamOnly() ? 'stream' : 'memory'}; crossfade: ${fadeSecs() || 'off'}; keep-alive: ${keepAliveOn() ? 'on' : 'off'}; ${ua}`)
 }
 // One line describing the player, for the log.
 const playerState = (a) => {
