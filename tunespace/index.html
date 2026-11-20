@@ -19,9 +19,10 @@
   </head>
   <body style="margin:0;background:#121214;color:#f4f4f6;font-family:Manrope,system-ui,sans-serif">
     <!-- Opening animation. It lives in the page itself (pure CSS), so it is the very first thing drawn: the phone's own
-         launch screen closes sooner, and the app loads underneath while it plays. Removes itself after about 3 s; a tap skips it.
+         launch screen closes sooner, and the app loads underneath while it plays. Its first frame is the app icon on the launch screen's colour, so the phone's launch screen flows straight into it.
+         Removes itself after about 3.5 s; a tap skips it.
          Switched off in Settings (Opening animation) or when the device asks for less motion. -->
-    <div id="intro" class="intro" aria-hidden="true" style="display:none"><div class="intro-stage"><div class="intro-glow"></div><div class="intro-bars"><div class="intro-bar" style="height:70px;--i:0"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:125px;--i:1"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:170px;--i:2"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:135px;--i:3"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:95px;--i:4"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:60px;--i:5"><i class="f"></i><i class="r"></i><i class="t"></i></div></div><div class="intro-word"><span style="--i:0">T</span><span style="--i:1">u</span><span style="--i:2">n</span><span style="--i:3">e</span><span style="--i:4">S</span><span style="--i:5">p</span><span style="--i:6">a</span><span style="--i:7">c</span><span style="--i:8">e</span></div></div></div>
+    <div id="intro" class="intro" aria-hidden="true" style="display:none"><div class="intro-stage"><div class="intro-glow"></div><div class="intro-bars"><div class="intro-bar" style="height:70px;--i:0"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:125px;--i:1"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:170px;--i:2"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:135px;--i:3"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:95px;--i:4"><i class="f"></i><i class="r"></i><i class="t"></i></div><div class="intro-bar" style="height:60px;--i:5"><i class="f"></i><i class="r"></i><i class="t"></i></div></div><div class="intro-word"><span style="--i:0">T</span><span style="--i:1">u</span><span style="--i:2">n</span><span style="--i:3">e</span><span style="--i:4">S</span><span style="--i:5">p</span><span style="--i:6">a</span><span style="--i:7">c</span><span style="--i:8">e</span></div></div><div class="intro-icon"><svg viewBox="0 0 512 512" aria-hidden="true"><g stroke="#121214" stroke-width="30" stroke-linecap="round"><line x1="126" y1="206" x2="126" y2="306"/><line x1="178" y1="160" x2="178" y2="352"/><line x1="230" y1="116" x2="230" y2="396"/><line x1="282" y1="150" x2="282" y2="362"/><line x1="334" y1="190" x2="334" y2="320"/><line x1="386" y1="220" x2="386" y2="290"/></g></svg></div></div>
     <script>
       (function () {
         var el = document.getElementById('intro')
@@ -29,7 +30,7 @@
         el.style.display = ''
         var done = function () { if (el.parentNode) el.parentNode.removeChild(el) }
         el.addEventListener('click', done)
-        setTimeout(done, 3100)
+        setTimeout(done, 3450)
       })()
     </script>
     <!-- Replaced by the app as soon as it starts. Only appears if the app's files could not load (for example offline
