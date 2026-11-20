@@ -10,8 +10,34 @@ from ..db import get_db
 
 router = APIRouter(prefix="/auth", tags=["login"])
 
-FAILS: dict[str, list[float]] = {}  # failed logins per address+username
-MAX_FAILS, WINDOW = 5, 300
+FAILS: dict[str, list[float]] = {}  # failed logins per address+username (and per username, under "*|name")
+MAX_FAILS, WINDOW = 5, 300           # one address: 5 wrong tries, then wait 5 minutes
+MAX_ALL, WINDOW_ALL = 50, 3600       # all addresses together: 50 wrong tries in an hour, then that name waits
+PAUSE_ALL = 900                      # ...15 minutes (stops password guessing from many machines)
+
+
+def client_ip(request: Request) -> str:
+    """The visitor's real address. On Render every request passes through Render's proxy, which ADDS the address
+    it saw to X-Forwarded-For; the last entry is therefore the real one (earlier entries could be made up by the
+    visitor). Without the header (on your own computer) it is the direct connection."""
+    fwd = request.headers.get("x-forwarded-for", "")
+    last = fwd.split(",")[-1].strip() if fwd else ""
+    return last or (request.client.host if request.client else "?")
+
+
+def _recent(key: str, window: float, now: float) -> list[float]:
+    times = [t for t in FAILS.get(key, []) if now - t < window]
+    if times:
+        FAILS[key] = times
+    else:
+        FAILS.pop(key, None)
+    return times
+
+
+def _tidy(now: float) -> None:
+    """Forgets failed attempts that no longer matter, so this list never keeps growing."""
+    for key in list(FAILS):
+        _recent(key, WINDOW_ALL if key.startswith("*|") else WINDOW, now)
 
 
 class Credentials(BaseModel):
@@ -54,7 +80,7 @@ def setup(body: SetupBody, request: Request, db=Depends(get_db)):
     if config.require_cloud() and not code:
         raise HTTPException(403, "This server needs a SETUP_CODE setting before the first account can be created.")
     if code:
-        key = f"setup|{request.client.host if request.client else '?'}"
+        key = f"setup|{client_ip(request)}"
         now = time.time()
         recent = [t for t in FAILS.get(key, []) if now - t < WINDOW]
         FAILS[key] = recent
@@ -72,15 +98,19 @@ def setup(body: SetupBody, request: Request, db=Depends(get_db)):
 
 @router.post("/login")
 def login(body: Credentials, request: Request, db=Depends(get_db)):
-    key = f"{request.client.host if request.client else '?'}|{body.username.lower()}"
+    name = body.username.strip().lower()
+    key, everyone = f"{client_ip(request)}|{name}", f"*|{name}"
     now = time.time()
-    recent = [t for t in FAILS.get(key, []) if now - t < WINDOW]
-    FAILS[key] = recent
-    if len(recent) >= MAX_FAILS:
+    _tidy(now)
+    if len(_recent(key, WINDOW, now)) >= MAX_FAILS:
         raise HTTPException(429, "Too many failed attempts. Wait 5 minutes and try again.")
+    all_fails = _recent(everyone, WINDOW_ALL, now)
+    if len(all_fails) >= MAX_ALL and now - all_fails[-1] < PAUSE_ALL:
+        raise HTTPException(429, "Too many failed attempts for this account. Wait 15 minutes and try again.")
     user = db.execute("SELECT id, username, password_hash FROM users WHERE username = ?", (body.username.strip(),)).fetchone()
     if user is None or not verify_password(body.password, user["password_hash"]):
-        FAILS[key].append(now)
+        FAILS.setdefault(key, []).append(now)
+        FAILS.setdefault(everyone, []).append(now)
         raise HTTPException(401, "Wrong username or password.")
     FAILS.pop(key, None)
     return tokens(user)

@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from .. import config, covers, storage
+from ..names import clean, cleaned_fields
 from .. import db as database
 from ..auth import require_media
 from ..db import get_db
@@ -119,6 +120,20 @@ def find_duplicate(db, digest: str, size: int):
 
 def duplicate_message(row) -> str:
     return f"Already in your library as “{row['title']}” by {row['artist']}"
+
+
+@router.post("/clean-names")
+def clean_names(apply: bool = False, db=Depends(get_db)):
+    """Download-site names in your songs' details. With apply=true they are removed; otherwise only listed."""
+    changes = []
+    for r in db.execute("SELECT id, title, artist, album, genre FROM songs ORDER BY id").fetchall():
+        new = cleaned_fields(dict(r))
+        if new:
+            changes.append({"id": r["id"], "title": r["title"], "changes": {k: {"from": r[k], "to": v} for k, v in new.items()}})
+            if apply:
+                sets = ", ".join(f"{k} = ?" for k in new)  # keys come from a fixed list in names.py
+                db.execute(f"UPDATE songs SET {sets} WHERE id = ?", (*new.values(), r["id"]))
+    return {"applied": apply, "songs": len(changes), "changes": changes}
 
 
 @router.post("/{song_id}/played")
@@ -246,10 +261,11 @@ async def upload_song(
         "INSERT INTO songs (title, artist, album, genre, duration, filename, size, storage, cover, cover_storage, file_hash)"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
-            (tags.get("title") or title.strip() or Path(original).stem)[:200],
-            (tags.get("artist") or artist.strip() or "Unknown artist")[:200],
-            (tags.get("album") or album.strip() or "Unknown album")[:200],
-            (tags.get("genre") or genre.strip() or "Unknown")[:100],
+            # details from the file, without download-site names (see names.py)
+            clean(tags.get("title") or title.strip() or Path(original).stem, "title")[:200],
+            clean(tags.get("artist") or artist.strip() or "Unknown artist", "artist")[:200],
+            clean(tags.get("album") or album.strip() or "Unknown album", "album")[:200],
+            clean(tags.get("genre") or genre.strip() or "Unknown", "genre")[:100],
             max(0, min(duration or tags.get("duration", 0), 86400)),
             stored,
             size,

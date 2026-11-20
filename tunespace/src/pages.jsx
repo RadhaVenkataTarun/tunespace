@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, ArrowUpDown, Check, ArrowDownCircle } from 'lucide-react'
 import { groupBy } from './data'
 import { searchLibrary } from './search'
-import { api, getAuth, saveAuth } from './api'
+import { api, getAuth, saveAuth, API_ORIGIN } from './api'
 import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY, KEEPALIVE_KEY, isAndroid } from './player'
 import { supported as phoneCacheWorks, cacheSettings, saveCacheSettings, cacheUsage, clearCache, removeOld, SIZE_CHOICES, DAY_CHOICES } from './songCache'
 import AddSongs from './components/AddSongs'
@@ -437,6 +437,8 @@ export function SettingsPage({ ctx }) {
       <PhoneSongsSetting />
       <CrossfadeSetting />
       <DuplicatesSetting ctx={ctx} />
+      <CleanNamesSetting ctx={ctx} />
+      <BackupSetting ctx={ctx} />
       <FastSwitchSetting ctx={ctx} />
       <PlaybackLog />
       <IntroSetting />
@@ -610,6 +612,82 @@ function CrossfadeSetting() {
       </Choice>
       {!works && <p className="mt-2 text-sm text-mute">Not available on iPhone and iPad: Apple does not let web apps change the volume, which a crossfade needs.</p>}
       {works && secs > 0 && <p className="mt-2 text-sm text-mute">Songs blend when one follows another by itself. Pressing Next, repeating one song, or a sleep timer about to stop the music skips the blend.</p>}
+    </section>
+  )
+}
+
+// Removes download-site names ("… :: SenSongsMp3.Co", "- MassTamilan") from your songs' details: check first, then clean.
+function CleanNamesSetting({ ctx }) {
+  const [found, setFound] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState('')
+  const check = async () => { setBusy(true); setDone(''); try { setFound(await api.post('/songs/clean-names')) } catch (e) { setDone(`Could not check: ${e.message}`) } setBusy(false) }
+  const apply = async () => {
+    setBusy(true)
+    try {
+      const r = await api.post('/songs/clean-names?apply=true')
+      await ctx.refreshSongs()
+      setFound(null); setDone(`Cleaned ${r.songs} song${r.songs === 1 ? '' : 's'}.`)
+    } catch (e) { setDone(`Could not clean: ${e.message}`) }
+    setBusy(false)
+  }
+  const label = { title: 'Title', artist: 'Singer', album: 'Movie / album', genre: 'Genre' }
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <p className="font-bold">Clean up song names</p>
+      <p className="mt-1 text-sm text-mute">Removes website names like “:: SenSongsMp3.Co” or “- MassTamilan” and leftover track numbers. New uploads are cleaned automatically; check your existing songs here. You see every change before anything is saved.</p>
+      <button onClick={check} disabled={busy || !ctx.online} className="mt-3 rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-60">{busy && !found ? 'Checking…' : 'Check my songs'}</button>
+      {found && !found.songs && <p className="mt-3 text-sm text-mute">All song names are already clean.</p>}
+      {found?.songs > 0 && (
+        <>
+          <p className="mt-3 text-sm"><b>{found.songs}</b> song{found.songs === 1 ? '' : 's'} can be cleaned:</p>
+          <ul className="mt-2 max-h-80 space-y-2 overflow-y-auto rounded-lg bg-raised p-3 text-sm">
+            {found.changes.map((c) => (
+              <li key={c.id}>
+                {Object.entries(c.changes).map(([field, { from, to }]) => (
+                  <p key={field} className="break-words"><span className="text-mute">{label[field]}: </span><span className="text-mute line-through">{from}</span> → <b>{to}</b></p>
+                ))}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 flex gap-2">
+            <button onClick={apply} disabled={busy} className="rounded-full bg-accent px-4 py-2 text-sm font-bold text-bg disabled:opacity-60">{busy ? 'Cleaning…' : `Clean ${found.songs} song${found.songs === 1 ? '' : 's'}`}</button>
+            <button onClick={() => setFound(null)} className="rounded-full border border-line px-4 py-2 text-sm font-semibold">Cancel</button>
+          </div>
+        </>
+      )}
+      {done && <p role="status" className="mt-3 text-sm text-mute">{done}</p>}
+    </section>
+  )
+}
+
+// Your library as a file to keep (extra safety on top of the automatic backups in Backblaze).
+function BackupSetting({ ctx }) {
+  const [busy, setBusy] = useState('')
+  const [msg, setMsg] = useState('')
+  const save = async (format) => {
+    setBusy(format); setMsg('')
+    try {
+      const res = await fetch(`${API_ORIGIN}/api/backup?format=${format}`, { headers: { Authorization: `Bearer ${getAuth()?.token}` } })
+      if (!res.ok) throw new Error(res.status === 401 ? 'please log in again' : `server answered ${res.status}`)
+      const name = /filename="?([^";]+)/.exec(res.headers.get('content-disposition') || '')?.[1] || `tunespace-backup.${format}`
+      const url = URL.createObjectURL(await res.blob())
+      const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 10000)
+      setMsg(`Saved ${name} to your downloads.`)
+    } catch (e) { setMsg(`Could not download: ${e.message}`) }
+    setBusy('')
+  }
+  return (
+    <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
+      <p className="font-bold">Library backup</p>
+      <p className="mt-1 text-sm text-mute">Your library is already backed up to Backblaze automatically. These files are an extra copy you keep yourself. The songs themselves stay in Backblaze.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button onClick={() => save('db')} disabled={!!busy || !ctx.online} className="rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-60">{busy === 'db' ? 'Preparing…' : 'Full backup (.db)'}</button>
+        <button onClick={() => save('json')} disabled={!!busy || !ctx.online} className="rounded-full border border-line px-4 py-2 text-sm font-semibold disabled:opacity-60">{busy === 'json' ? 'Preparing…' : 'Readable list (.json)'}</button>
+      </div>
+      <p className="mt-2 text-xs text-mute">Full backup: everything (songs list, playlists, favourites, history, play counts), restorable as is. Readable list: your songs, playlists and favourites, to look at in any text editor.</p>
+      {msg && <p role="status" className="mt-2 text-sm text-mute">{msg}</p>}
     </section>
   )
 }

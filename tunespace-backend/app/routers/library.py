@@ -1,9 +1,13 @@
 """Favourites, recently played and storage usage."""
+import json
 import mimetypes
+import sqlite3
 import time
+from datetime import date
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi.responses import FileResponse
 
 from .. import config
 from .. import db as database
@@ -140,3 +144,34 @@ def move_to_cloud(db=Depends(get_db)):
         path.unlink(missing_ok=True)
 
     return {"moved": moved, "skipped_full": skipped_full, "failed": failed}
+
+
+@router.get("/backup")
+def backup(background: BackgroundTasks, format: str = "db", db=Depends(get_db)):
+    """Your library as a file to keep.
+    format=db: the complete database (everything: songs, playlists, favourites, history), restorable as is.
+    format=json: an easy-to-read list of your songs, playlists and favourites."""
+    stamp = date.today().isoformat()
+    if format == "json":
+        songs = [dict(r) for r in db.execute(
+            "SELECT id, title, artist, album, genre, duration, play_count AS plays, storage FROM songs ORDER BY id")]
+        titles = {s["id"]: f"{s['title']} - {s['artist']}" for s in songs}
+        playlists = [
+            {"name": p["name"], "songs": [titles.get(r[0], f"song {r[0]}") for r in db.execute(
+                "SELECT song_id FROM playlist_songs WHERE playlist_id = ? ORDER BY position", (p["id"],))]}
+            for p in db.execute("SELECT id, name FROM playlists ORDER BY id")
+        ]
+        favourites = [titles.get(r[0], f"song {r[0]}") for r in db.execute("SELECT song_id FROM favourites ORDER BY added_at")]
+        body = json.dumps({"made": stamp, "songs": songs, "playlists": playlists, "favourites": favourites}, ensure_ascii=False, indent=2)
+        return Response(body, media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="tunespace-library-{stamp}.json"'})
+    if format != "db":
+        raise HTTPException(422, "format must be db or json.")
+    tmp = database.DATA_DIR / f"download-{time.time_ns()}.db"
+    src, dst = sqlite3.connect(database.DB_FILE), sqlite3.connect(tmp)
+    try:
+        src.backup(dst)  # a consistent copy, safe while the app is in use
+    finally:
+        src.close(); dst.close()
+    background.add_task(tmp.unlink, missing_ok=True)  # removed once sent
+    return FileResponse(tmp, media_type="application/octet-stream", filename=f"tunespace-backup-{stamp}.db")

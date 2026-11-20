@@ -65,7 +65,8 @@ def test_full_quota_falls_back_to_local(cloud, monkeypatch):
     assert c.get(s["audio_url"]).status_code == 200
 
 
-def test_database_snapshot_and_restore(cloud):
+def test_database_snapshot_and_restore(cloud, monkeypatch):
+    monkeypatch.setenv("DB_SYNC", "on")  # this test is about backups
     c = make_client()
     c.post("/api/songs", json={"title": "Kept in the cloud"})
     assert dbsync.push() is True and DB_KEY in cloud.objects
