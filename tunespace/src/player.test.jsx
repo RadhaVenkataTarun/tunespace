@@ -63,7 +63,7 @@ const { webcrypto } = await import('node:crypto')
 if (!globalThis.crypto?.subtle) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
 if (!File.prototype.arrayBuffer) File.prototype.arrayBuffer = function () { return new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsArrayBuffer(this) }) }
 
-const { PlayerProvider, usePlayer, CROSSFADE_KEY, PLAYMODE_KEY, KEEPALIVE_KEY, readLog } = await import('./player')
+const { PlayerProvider, usePlayer, CROSSFADE_KEY, PLAYMODE_KEY, KEEPALIVE_KEY, readLog, AHEAD_DELAY_HIDDEN } = await import('./player')
 const { installFakeCaches, removeFakeCaches } = await import('./fakeCaches')
 const { isCached, cacheUsage, resetMemory } = await import('./songCache')
 let ctx
@@ -285,7 +285,7 @@ describe('songs kept on the phone', () => {
   it('a song downloaded ahead and listened to is kept, with no extra download', async () => {
     hidden = true
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
-    await wait(50) // B is downloaded ahead
+    await wait(AHEAD_DELAY_HIDDEN + 100) // B is downloaded ahead, a few seconds after leaving the app
     await finish(); await wait(20)
     expect(ctx.current.title).toBe('B')
     const before = songFetches().filter((u) => u.includes('/songs/2/')).length
@@ -507,5 +507,40 @@ describe('opening while the server wakes up', () => {
     server.offline = true
     await act(async () => { wake(); server.asleep = null }); await wait(50)
     expect(ctx.connecting).toBe(false); expect(ctx.online).toBe(false)
+  })
+})
+
+describe('in the background', () => {
+  it('the time display stops updating (no redraws), and catches up when you come back', async () => {
+    await at(10)
+    expect(ctx.time).toBe(10)
+    hidden = true
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await at(20); await at(30)
+    expect(ctx.time).toBe(10) // no updates while another app is in front
+    hidden = false
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(ctx.time).toBe(30) // back: shows the right time at once
+  })
+
+  it('loading ahead waits until the app being opened has started', async () => {
+    installFakeCaches()
+    globalThis.fetch = vi.fn(async (u) => ({ ok: true, blob: async () => new Blob([String(u)], { type: 'audio/mpeg' }) }))
+    hidden = true
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await wait(300)
+    expect(globalThis.fetch).not.toHaveBeenCalled() // not at the moment of switching apps
+    await wait(AHEAD_DELAY_HIDDEN)
+    expect(globalThis.fetch.mock.calls.some((c) => String(c[0]).includes('/songs/2/'))).toBe(true)
+  })
+
+  it('but straight away when the song is about to end', async () => {
+    installFakeCaches()
+    globalThis.fetch = vi.fn(async (u) => ({ ok: true, blob: async () => new Blob([String(u)], { type: 'audio/mpeg' }) }))
+    main().currentTime = 92 // 8 seconds left
+    hidden = true
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await wait(100)
+    expect(globalThis.fetch.mock.calls.some((c) => String(c[0]).includes('/songs/2/'))).toBe(true)
   })
 })

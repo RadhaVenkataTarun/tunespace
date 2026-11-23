@@ -56,6 +56,9 @@ export const saveEq = (v) => { try { localStorage.setItem(EQ_KEY, JSON.stringify
 const eqAtStart = typeof window !== 'undefined' && eqSettings().on && !!(window.AudioContext || window.webkitAudioContext)
 export const eqRunning = () => eqAtStart
 
+// When the app goes to the background, loading ahead waits this long, so it does not compete with the app being opened.
+export const AHEAD_DELAY_HIDDEN = 4000
+
 // Crossfade length in seconds (0 = off), set in Settings.
 export const CROSSFADE_KEY = 'tunespace_crossfade'
 const fadeSecs = () => { try { const n = Number(localStorage.getItem(CROSSFADE_KEY)); return n > 0 && n <= 12 ? n : 0 } catch { return 0 } }
@@ -226,6 +229,7 @@ export function PlayerProvider({ children }) {
   const pauseBy = useRef('')           // who asked for the next pause: 'you', 'lock screen', or 'switch' (changing the source)
   const closing = useRef(false)        // the app is being closed normally (not stopped by the phone)
   const lastSave = useRef(0)
+  const aheadLater = useRef(0) // loading ahead, a few seconds after the app went to the background
   const loadFails = useRef({ id: null, tries: 0 }) // failed attempts to load the current song
   const autoStart = useRef({ id: null, at: 0, retried: false }) // a song that started by itself with the screen off
   const listen = useRef({ id: null, secs: 0, last: 0, counted: false }) // time really listened to the current song
@@ -1203,7 +1207,9 @@ export function PlayerProvider({ children }) {
   useEffect(() => {
     const on = {
       timeupdate: () => {
-        setTime(audio.currentTime)
+        // On screen only: updating the time redraws the app, which is wasted work while another app is in front
+        // (and can make the music stutter while that app is starting). The lock screen keeps its own position.
+        if (document.visibilityState !== 'hidden') setTime(audio.currentTime)
         countListening()
         stepFade(); maybeCrossfade(); checkSleep()
         ensureAhead()
@@ -1275,8 +1281,15 @@ export function PlayerProvider({ children }) {
     Object.entries(on).forEach(([e, f]) => audio.addEventListener(e, f))
     const onVisibility = () => {
       log(document.visibilityState === 'hidden' ? 'screen locked / app hidden' : 'app visible again')
-      if (document.visibilityState === 'hidden') { saveNow(); ensureAhead(true) } // screen going off: load ahead NOW
-      else {
+      if (document.visibilityState === 'hidden') {
+        saveNow()
+        // Load ahead a few seconds later, not while the other app is starting (unless this song is about to end).
+        clearTimeout(aheadLater.current)
+        const left = (audio.duration || 0) - audio.currentTime
+        aheadLater.current = setTimeout(() => ensureAhead(true), left > 0 && left < 15 ? 0 : AHEAD_DELAY_HIDDEN)
+      } else {
+        clearTimeout(aheadLater.current)
+        setTime(audio.currentTime); setDuration(audio.duration || 0) // the time display catches up at once
         setPlaying(!audio.paused) // back on screen: show what is really happening
         if (audio.ended && !audio.loop) next(true) // the song ended while the phone had paused the page: carry on
         else if (pendingPlay.current && audio.paused) audio.play().catch(() => {}) // the phone refused earlier: try again now
