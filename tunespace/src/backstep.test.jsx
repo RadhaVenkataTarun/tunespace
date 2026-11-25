@@ -13,12 +13,14 @@ function Where() { return <p data-testid="where">{useLocation().pathname}</p> }
 function Page() {
   const [player, setPlayer] = useState(false)
   const [menu, setMenu] = useState(false)
+  const swap = () => { setPlayer(false); setMenu(true) } // like the queue button in the full-screen player
   return (
     <>
       <Where />
       <Link to="/library">library</Link>
       <button onClick={() => setPlayer(true)}>open player</button>
       <button onClick={() => setMenu(true)}>open menu</button>
+      <button onClick={swap}>player to menu</button>
       {player && <Popup name="player" onClose={() => setPlayer(false)} />}
       {menu && <Popup name="menu" onClose={() => setMenu(false)} />}
     </>
@@ -65,4 +67,15 @@ it('two pop-ups on top of each other close one at a time', async () => {
   expect(screen.getByRole('dialog', { name: 'player' })).toBeTruthy()
   await back()
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('closing one pop-up and opening another at the same moment keeps the new one open', async () => {
+  window.history.replaceState(null, '', '/')
+  app()
+  fireEvent.click(screen.getByText('open player')); await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+  await act(async () => { fireEvent.click(screen.getByText('player to menu')); await new Promise((r) => setTimeout(r, 120)) })
+  expect(screen.queryByRole('dialog', { name: 'player' })).toBeNull()
+  expect(screen.getByRole('dialog', { name: 'menu' })).toBeTruthy() // stays open (this was the bug)
+  await back()
+  expect(screen.queryByRole('dialog')).toBeNull() // and back closes it
 })
