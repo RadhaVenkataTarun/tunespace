@@ -4,7 +4,7 @@ import { Search, Play, Heart, HardDrive, Plus, Pencil, Trash2, LogOut, ListEnd, 
 import { albumGroups, artistGroups } from './data'
 import { searchLibrary } from './search'
 import { api, getAuth, saveAuth, API_ORIGIN } from './api'
-import { readLog, clearLog, CROSSFADE_KEY, canFadeVolume, PLAYMODE_KEY, KEEPALIVE_KEY, isAndroid, eqSettings, saveEq, eqRunning } from './player'
+import { readLog, clearLog, CROSSFADE_KEY, GAP_KEY, canFadeVolume, PLAYMODE_KEY, KEEPALIVE_KEY, isAndroid, eqSettings, saveEq, eqRunning } from './player'
 import { supported as phoneCacheWorks, cacheSettings, saveCacheSettings, cacheUsage, clearCache, removeOld, SIZE_CHOICES, DAY_CHOICES } from './songCache'
 import AddSongs from './components/AddSongs'
 import Cover from './components/Cover'
@@ -906,21 +906,38 @@ function EqualizerSetting({ ctx }) {
   )
 }
 
+// What happens between two songs: nothing (straight on), a short pause, or a crossfade (they overlap and blend).
 function CrossfadeSetting() {
-  const [secs, setSecs] = useState(() => { try { return Number(localStorage.getItem(CROSSFADE_KEY)) || 0 } catch { return 0 } })
-  const change = (v) => { setSecs(v); try { localStorage.setItem(CROSSFADE_KEY, String(v)) } catch {} }
+  const read = () => {
+    try {
+      const gap = Number(localStorage.getItem(GAP_KEY)) || 0
+      const fade = Number(localStorage.getItem(CROSSFADE_KEY)) || 0
+      return gap ? `gap:${gap}` : fade ? `fade:${fade}` : 'none'
+    } catch { return 'none' }
+  }
+  const [choice, setChoice] = useState(read)
+  const change = (v) => {
+    const [kind, n] = v.split(':')
+    try {
+      localStorage.setItem(GAP_KEY, kind === 'gap' ? n : '0')
+      localStorage.setItem(CROSSFADE_KEY, kind === 'fade' ? n : '0')
+    } catch {}
+    setChoice(v)
+  }
   const works = canFadeVolume()
   return (
     <section className="mt-6 max-w-xl rounded-xl bg-surface p-5">
-      <p className="font-bold">Crossfade</p>
-      <Choice label="Blend the end of each song into the next one">
-        <select value={secs} onChange={(e) => change(Number(e.target.value))} disabled={!works} className={selectCls}>
-          <option value={0}>Off</option>
-          {[2, 4, 6, 8, 10, 12].map((n) => <option key={n} value={n}>{n} seconds</option>)}
+      <p className="font-bold">Between songs</p>
+      <Choice label="When one song ends and the next begins">
+        <select value={choice} onChange={(e) => change(e.target.value)} className={selectCls}>
+          <option value="none">No gap (straight on)</option>
+          {[0.5, 1, 2].map((n) => <option key={n} value={`gap:${n}`}>Pause of {n} second{n === 1 ? '' : 's'}</option>)}
+          {works && [2, 4, 6, 8, 10, 12].map((n) => <option key={n} value={`fade:${n}`}>Crossfade {n} seconds (songs overlap)</option>)}
         </select>
       </Choice>
-      {!works && <p className="mt-2 text-sm text-mute">Not available on iPhone and iPad: Apple does not let web apps change the volume, which a crossfade needs.</p>}
-      {works && secs > 0 && <p className="mt-2 text-sm text-mute">Songs blend when one follows another by itself. Pressing Next, repeating one song, or a sleep timer about to stop the music skips the blend.</p>}
+      {choice.startsWith('fade') && <p className="mt-2 text-sm text-mute">The end of each song blends into the next one, so they overlap. Pressing Next, repeating one song, or a sleep timer about to stop the music skips the blend.</p>}
+      {choice.startsWith('gap') && <p className="mt-2 text-sm text-mute">A short silence after each song. With the screen off the phone may make it a little longer (up to about a second).</p>}
+      {!works && <p className="mt-2 text-sm text-mute">Crossfade is not available on iPhone and iPad (Apple does not let web apps change the volume).</p>}
     </section>
   )
 }

@@ -63,7 +63,7 @@ const { webcrypto } = await import('node:crypto')
 if (!globalThis.crypto?.subtle) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
 if (!File.prototype.arrayBuffer) File.prototype.arrayBuffer = function () { return new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsArrayBuffer(this) }) }
 
-const { PlayerProvider, usePlayer, CROSSFADE_KEY, PLAYMODE_KEY, KEEPALIVE_KEY, readLog, AHEAD_DELAY_HIDDEN } = await import('./player')
+const { PlayerProvider, usePlayer, CROSSFADE_KEY, PLAYMODE_KEY, KEEPALIVE_KEY, readLog, AHEAD_DELAY_HIDDEN, GAP_KEY } = await import('./player')
 const { installFakeCaches, removeFakeCaches } = await import('./fakeCaches')
 const { isCached, cacheUsage, resetMemory } = await import('./songCache')
 let ctx
@@ -542,5 +542,32 @@ describe('in the background', () => {
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     await wait(100)
     expect(globalThis.fetch.mock.calls.some((c) => String(c[0]).includes('/songs/2/'))).toBe(true)
+  })
+})
+
+describe('pause between songs', () => {
+  it('the next song starts after the chosen pause; the lock-screen keep-alive keeps going meanwhile', async () => {
+    localStorage.setItem(GAP_KEY, '0.5')
+    await finish()
+    await wait(250)
+    expect(ctx.current.title).toBe('A') // still in the pause
+    expect(keep().paused).toBe(false) // Android keeps the sound for the app during the pause
+    await wait(400)
+    expect(ctx.current.title).toBe('B'); expect(ctx.playing).toBe(true)
+  })
+
+  it('pressing Next during the pause goes on at once, and only one song further', async () => {
+    localStorage.setItem(GAP_KEY, '1')
+    await finish()
+    await act(async () => { ctx.next() })
+    expect(ctx.current.title).toBe('B')
+    await wait(1200)
+    expect(ctx.current.title).toBe('B') // the pause did not move on a second time
+  })
+
+  it('with a pause chosen there is no crossfade', async () => {
+    localStorage.setItem(GAP_KEY, '0.5'); localStorage.setItem(CROSSFADE_KEY, '4')
+    await at(97)
+    expect(tail().getAttribute('src')).toBeNull()
   })
 })

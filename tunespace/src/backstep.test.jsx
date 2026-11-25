@@ -1,7 +1,7 @@
 // The phone's back gesture closes what is open on top, one step at a time. Run with `npm test`.
 import { useState } from 'react'
 import { it, expect, afterEach } from 'vitest'
-import { render, cleanup, fireEvent, screen, act } from '@testing-library/react'
+import { render, cleanup, fireEvent, screen, act, waitFor } from '@testing-library/react'
 import { BrowserRouter, Routes, Route, Link, useLocation } from 'react-router-dom'
 import { useBackStep } from './backstep'
 
@@ -27,7 +27,8 @@ function Page() {
   )
 }
 const app = () => render(<BrowserRouter><Routes><Route path="*" element={<Page />} /></Routes></BrowserRouter>)
-const back = () => act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 20)) })
+const back = () => act(async () => { window.history.back() })
+const soon = (check) => waitFor(check, { timeout: 2000 }) // waits until true: works on slow computers too
 const where = () => screen.getByTestId('where').textContent
 afterEach(() => cleanup())
 
@@ -39,10 +40,10 @@ it('back closes the pop-up and stays on the page; the next back goes to the prev
   fireEvent.click(screen.getByText('open player'))
   expect(screen.getByRole('dialog', { name: 'player' })).toBeTruthy()
   await back()
-  expect(screen.queryByRole('dialog')).toBeNull()
+  await soon(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(where()).toBe('/library') // still on the same page
   await back()
-  expect(where()).toBe('/') // now one page back
+  await soon(() => expect(where()).toBe('/')) // now one page back
 })
 
 it('closing with its own button leaves no extra back step', async () => {
@@ -51,9 +52,10 @@ it('closing with its own button leaves no extra back step', async () => {
   fireEvent.click(screen.getByText('library'))
   const before = window.history.length
   fireEvent.click(screen.getByText('open player'))
-  await act(async () => { fireEvent.click(screen.getByText('close player')); await new Promise((r) => setTimeout(r, 20)) })
+  fireEvent.click(screen.getByText('close player'))
+  await soon(() => expect(window.history.state?.tsStep).toBeUndefined()) // its step is removed
   await back()
-  expect(where()).toBe('/') // one back = one page, no dead step in between
+  await soon(() => expect(where()).toBe('/')) // one back = one page, no dead step in between
   expect(window.history.length).toBeGreaterThanOrEqual(before)
 })
 
@@ -63,19 +65,21 @@ it('two pop-ups on top of each other close one at a time', async () => {
   fireEvent.click(screen.getByText('open player'))
   fireEvent.click(screen.getByText('open menu'))
   await back()
-  expect(screen.queryByRole('dialog', { name: 'menu' })).toBeNull()
+  await soon(() => expect(screen.queryByRole('dialog', { name: 'menu' })).toBeNull())
   expect(screen.getByRole('dialog', { name: 'player' })).toBeTruthy()
   await back()
-  expect(screen.queryByRole('dialog')).toBeNull()
+  await soon(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
 it('closing one pop-up and opening another at the same moment keeps the new one open', async () => {
   window.history.replaceState(null, '', '/')
   app()
-  fireEvent.click(screen.getByText('open player')); await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
-  await act(async () => { fireEvent.click(screen.getByText('player to menu')); await new Promise((r) => setTimeout(r, 120)) })
+  fireEvent.click(screen.getByText('open player'))
+  fireEvent.click(screen.getByText('player to menu'))
+  await soon(() => expect(window.history.state?.tsStep).toBeTruthy()) // the menu's step is in place
+  await act(async () => { await new Promise((r) => setTimeout(r, 300)) }) // give a wrong close the chance to happen
   expect(screen.queryByRole('dialog', { name: 'player' })).toBeNull()
   expect(screen.getByRole('dialog', { name: 'menu' })).toBeTruthy() // stays open (this was the bug)
   await back()
-  expect(screen.queryByRole('dialog')).toBeNull() // and back closes it
+  await soon(() => expect(screen.queryByRole('dialog')).toBeNull()) // and back closes it
 })

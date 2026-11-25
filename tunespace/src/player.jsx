@@ -61,7 +61,10 @@ export const AHEAD_DELAY_HIDDEN = 4000
 
 // Crossfade length in seconds (0 = off), set in Settings.
 export const CROSSFADE_KEY = 'tunespace_crossfade'
-const fadeSecs = () => { try { const n = Number(localStorage.getItem(CROSSFADE_KEY)); return n > 0 && n <= 12 ? n : 0 } catch { return 0 } }
+const fadeSecs = () => { try { const n = Number(localStorage.getItem(CROSSFADE_KEY)); return n > 0 && n <= 12 && !gapSecs() ? n : 0 } catch { return 0 } }
+// A short silence between songs (0 = none), set in Settings → Between songs. A pause and a crossfade never both apply.
+export const GAP_KEY = 'tunespace_gap'
+const gapSecs = () => { try { const n = Number(localStorage.getItem(GAP_KEY)); return n > 0 && n <= 5 ? n : 0 } catch { return 0 } }
 // iPhones and iPads ignore volume changes from web pages, so a crossfade cannot fade there.
 let volumeOk = null
 export const canFadeVolume = () => {
@@ -230,6 +233,7 @@ export function PlayerProvider({ children }) {
   const closing = useRef(false)        // the app is being closed normally (not stopped by the phone)
   const lastSave = useRef(0)
   const aheadLater = useRef(0) // loading ahead, a few seconds after the app went to the background
+  const gapTimer = useRef(0) // the pause between two songs, while it lasts
   const loadFails = useRef({ id: null, tries: 0 }) // failed attempts to load the current song
   const autoStart = useRef({ id: null, at: 0, retried: false }) // a song that started by itself with the screen off
   const listen = useRef({ id: null, secs: 0, last: 0, counted: false }) // time really listened to the current song
@@ -407,6 +411,7 @@ export function PlayerProvider({ children }) {
   }
 
   const start = (q, i, auto = false) => {
+    clearTimeout(gapTimer.current); gapTimer.current = 0 // a new song: no pause still waiting
     live.current = { ...live.current, queue: q, index: i }
     setQueue(q); setIndex(i)
     const s = q[i]
@@ -1223,7 +1228,7 @@ export function PlayerProvider({ children }) {
         }
         syncPosition(audio)
       },
-      play: () => { startEq(); keepAlive(true); pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
+      play: () => { if (gapTimer.current && !audio.ended) { clearTimeout(gapTimer.current); gapTimer.current = 0 } startEq(); keepAlive(true); pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
       pause: () => {
         // A song reaching its end also fires "pause". The next song starts straight away, so the lock screen
         // keeps saying "playing"; otherwise the phone may remove the media notification in between.
@@ -1255,7 +1260,13 @@ export function PlayerProvider({ children }) {
         setPlaying(false); setSessionState('paused'); syncPosition(audio); saveNow()
       },
       seeked: () => syncPosition(audio),
-      ended: () => { log('song finished'); next(true) },
+      ended: () => {
+        log('song finished')
+        const g = gapSecs()
+        if (!g) return next(true)
+        clearTimeout(gapTimer.current) // a short silence, then the next song
+        gapTimer.current = setTimeout(() => { gapTimer.current = 0; next(true) }, g * 1000)
+      },
       waiting: () => { setBuffering(true); if (!audio.seeking) log('waiting for the song to load', `at ${fmtTime(audio.currentTime)}`) },
       playing: () => {
         setBuffering(false)
@@ -1291,7 +1302,7 @@ export function PlayerProvider({ children }) {
         clearTimeout(aheadLater.current)
         setTime(audio.currentTime); setDuration(audio.duration || 0) // the time display catches up at once
         setPlaying(!audio.paused) // back on screen: show what is really happening
-        if (audio.ended && !audio.loop) next(true) // the song ended while the phone had paused the page: carry on
+        if (audio.ended && !audio.loop && !gapTimer.current) next(true) // the song ended while the phone had paused the page: carry on
         else if (pendingPlay.current && audio.paused) audio.play().catch(() => {}) // the phone refused earlier: try again now
         ensureAhead()
       }
