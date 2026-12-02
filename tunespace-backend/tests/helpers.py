@@ -15,6 +15,7 @@ def make_client():
     auth_router.FAILS.clear()
     storage._usage.update(at=None, data=None)  # forget the last cloud measurement
     dbsync._dirty.clear()  # no backup from an earlier test may still be waiting
+    dbsync._lazy_at = None
     c = TestClient(app)
     r = c.post("/api/auth/setup", json={"username": "owner", "password": "correct horse"})
     c.headers["Authorization"] = "Bearer " + r.json()["token"]

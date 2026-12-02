@@ -90,3 +90,31 @@ def test_a_backup_waiting_when_backups_are_switched_off_does_nothing(monkeypatch
     monkeypatch.setenv("DB_SYNC", "off")  # switched off before the delay is over
     time.sleep(0.5)
     assert versions(s3, DB_KEY) == []
+
+
+def test_plays_are_backed_up_later_together_and_on_shutdown(monkeypatch):
+    import time
+    from app import dbsync as dbsync_module
+    s3, cloud = cloud_with(monkeypatch)
+    make_client()
+    monkeypatch.setattr(dbsync_module, "DELAY", 0.05)
+    monkeypatch.setattr(dbsync_module, "LAZY_DELAY", 0.6)
+    monkeypatch.setenv("DB_SYNC", "on")
+    sync = DbSync()
+    sync.mark_dirty(lazy=True)
+    sync.mark_dirty(lazy=True)  # several plays: still one backup
+    time.sleep(0.3)
+    assert versions(s3, DB_KEY) == []  # not after every song
+    time.sleep(0.7)
+    assert len(versions(s3, DB_KEY)) == 1 and not sync.pending()  # but within the lazy delay
+    sync.mark_dirty(lazy=True)
+    sync.mark_dirty()  # a real change comes along: both go up together, straight away
+    time.sleep(0.3)
+    assert len(versions(s3, DB_KEY)) == 2 and not sync.pending()
+    monkeypatch.setenv("DB_SYNC", "off")  # stop the loop, then check the shutdown backup on its own
+    time.sleep(0.1)
+    monkeypatch.setenv("DB_SYNC", "on")
+    quiet = DbSync()
+    quiet._lazy_at = time.monotonic()  # a play that is not in the cloud yet when the server goes to sleep
+    quiet.flush()
+    assert len(versions(s3, DB_KEY)) == 3 and not quiet.pending()

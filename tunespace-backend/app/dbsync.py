@@ -1,6 +1,8 @@
 """Keeps the SQLite database safe in the cloud so your library survives a server restart.
 
-After any change, a snapshot of the database is uploaded to B2 a couple of seconds later.
+After any change, a snapshot of the database is uploaded to B2 a couple of seconds later. Small, frequent changes
+(a song counted as played, "recently played") are "lazy": they are backed up within LAZY_DELAY instead, together
+with anything else, and always when the server shuts down (a free host wipes its disk when it goes to sleep).
 Backblaze keeps every old version of a file, so older snapshots are removed again (the newest
 KEEP_BACKUPS are kept, in case one is ever damaged). Otherwise they would slowly fill the free 10 GB.
 If the server starts with no database file (for example on a free host with a wiped disk),
@@ -16,6 +18,7 @@ from . import storage
 
 DB_KEY = "backup/tunespace.db"
 DELAY = 2.0  # seconds to wait so several quick changes become one upload
+LAZY_DELAY = 300.0  # small, frequent changes (plays, recently played) are backed up at most this often
 RETRY = 30.0
 KEEP_BACKUPS = 3      # newest database snapshots kept in the cloud
 PRUNE_EVERY = 600.0   # seconds between clean-ups (listing files is a limited daily operation on the free plan)
@@ -23,29 +26,50 @@ PRUNE_EVERY = 600.0   # seconds between clean-ups (listing files is a limited da
 
 class DbSync:
     def __init__(self):
-        self._dirty = threading.Event()
+        self._dirty = threading.Event()  # a change that is backed up a couple of seconds later
+        self._lazy_at = None             # when the oldest change not yet backed up "lazily" was made (None: none waiting)
+        self._wake = threading.Event()   # wakes the background loop to look at the two above
         self._lock = threading.Lock()
         self._thread = None
         self._last_prune = None  # None: clean up after the first backup since the server started
 
-    def mark_dirty(self):
+    def mark_dirty(self, lazy: bool = False):
         if not config.db_sync_enabled() or storage.get_cloud() is None:
             return
-        self._dirty.set()
+        if lazy:
+            if self._lazy_at is not None:
+                return  # already waiting; that backup will include this change too
+            self._lazy_at = time.monotonic()
+        else:
+            self._dirty.set()
+        self._wake.set()
         if self._thread is None or not self._thread.is_alive():
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
 
+    def pending(self) -> bool:
+        """Something changed that is not in the cloud yet."""
+        return self._dirty.is_set() or self._lazy_at is not None
+
     def _loop(self):
         while True:
-            self._dirty.wait()
-            time.sleep(DELAY)
+            lazy_at = self._lazy_at
+            self._wake.wait(None if lazy_at is None else max(0.0, lazy_at + LAZY_DELAY - time.monotonic()))
+            self._wake.clear()
+            lazy_due = self._lazy_at is not None and time.monotonic() - self._lazy_at >= LAZY_DELAY
+            if not self._dirty.is_set() and not lazy_due:
+                continue  # only a lazy change arrived: wait until it is due
+            if self._dirty.is_set():
+                time.sleep(DELAY)
+            # The snapshot is taken after this, so every change made so far is in it.
             self._dirty.clear()
+            self._lazy_at = None
             if not config.db_sync_enabled():  # switched off meanwhile: do nothing
                 continue
             if not self.push():
                 time.sleep(RETRY)
                 self._dirty.set()
+                self._wake.set()
 
     def push(self) -> bool:
         cloud = storage.get_cloud()
@@ -84,8 +108,9 @@ class DbSync:
 
     def flush(self):
         """Called on shutdown so the last change is not lost."""
-        if self._dirty.is_set():
+        if self.pending():
             self._dirty.clear()
+            self._lazy_at = None
             self.push()
 
 

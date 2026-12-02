@@ -39,14 +39,27 @@ async def safe_headers(request, call_next):
     return response
 
 
+# These only check or hand out a login; they never change the library, so they need no backup.
+NO_CHANGE = {"/api/auth/login", "/api/auth/media-token"}
+
+
+def lazy_change(path: str) -> bool:
+    """Small, frequent changes: a song counted as played, "recently played". Backed up within a few minutes
+    (and when the server shuts down) instead of after every song."""
+    return path.startswith("/api/recent/") or (path.startswith("/api/songs/") and path.endswith("/played"))
+
+
 @app.middleware("http")
 async def back_up_after_changes(request, call_next):
     response = await call_next(request)
-    # "Recently played" changes with every song, so it does not trigger a cloud backup of the database.
-    changed = request.method in ("POST", "PUT", "PATCH", "DELETE") and not request.url.path.startswith("/api/recent/")
+    path = request.url.path
+    changed = request.method in ("POST", "PUT", "PATCH", "DELETE") and path not in NO_CHANGE
     if changed and response.status_code < 400:
-        dbsync.mark_dirty()
-        storage.usage_changed()
+        if lazy_change(path):
+            dbsync.mark_dirty(lazy=True)  # no files were added or removed, so the storage use is unchanged
+        else:
+            dbsync.mark_dirty()
+            storage.usage_changed()
     return response
 
 
