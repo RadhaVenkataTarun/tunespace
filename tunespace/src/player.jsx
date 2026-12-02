@@ -138,7 +138,10 @@ const playerState = (a) => {
 }
 const setSessionState = (state) => { try { if (navigator.mediaSession) navigator.mediaSession.playbackState = state } catch {} }
 
-const appReadyAt = typeof performance !== 'undefined' ? performance.now() : 0 // when the app's program started
+// After a call (or another app's sound) stopped the music, coming back to TuneSpace within this time carries on playing.
+const RESUME_WITHIN = 30 * 60 * 1000
+
+const appReadyAt =typeof performance !== 'undefined' ? performance.now() : 0 // when the app's program started
 
 export function PlayerProvider({ children }) {
   // ONE audio player for the whole app. Phones keep the lock-screen controls and background playback alive best this way.
@@ -236,6 +239,8 @@ export function PlayerProvider({ children }) {
   const gapTimer = useRef(0) // the pause between two songs, while it lasts
   const loadFails = useRef({ id: null, tries: 0 }) // failed attempts to load the current song
   const autoStart = useRef({ id: null, at: 0, retried: false }) // a song that started by itself with the screen off
+  const interrupted = useRef(null)     // { at, id }: the phone stopped the music (a call, another app's sound); carry on when you come back
+  const outputChangedAt = useRef(0)    // when headphones / Bluetooth were last connected or removed
   const listen = useRef({ id: null, secs: 0, last: 0, counted: false }) // time really listened to the current song
   const skipStreak = useRef(0)         // songs skipped in a row because they would not load
   const qkeySeq = useRef(0)            // numbers songs you queue, so the same song can be queued twice
@@ -1228,7 +1233,7 @@ export function PlayerProvider({ children }) {
         }
         syncPosition(audio)
       },
-      play: () => { if (gapTimer.current && !audio.ended) { clearTimeout(gapTimer.current); gapTimer.current = 0 } startEq(); keepAlive(true); pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
+      play: () => { if (gapTimer.current && !audio.ended) { clearTimeout(gapTimer.current); gapTimer.current = 0 } interrupted.current = null; startEq(); keepAlive(true); pendingPlay.current = false; pauseBy.current = ''; setPlaying(true); setSessionState('playing'); syncPosition(audio) },
       pause: () => {
         // A song reaching its end also fires "pause". The next song starts straight away, so the lock screen
         // keeps saying "playing"; otherwise the phone may remove the media notification in between.
@@ -1255,6 +1260,9 @@ export function PlayerProvider({ children }) {
           return
         }
         keepAlive(false) // a real pause: let the phone know the music has stopped
+        // Stopped by the phone (a call, another app's sound): carry on when you come back to the app.
+        // Never after you paused it yourself, and never when headphones or Bluetooth were just removed (see onDevice).
+        interrupted.current = !by && cur ? { at: Date.now(), id: cur.id } : null
         log(by ? `paused by ${by}` : 'PAUSED BY THE PHONE', by ? `at ${fmtTime(audio.currentTime)}` :
           `at ${fmtTime(audio.currentTime)} [${playerState(audio)}] (if not at the start of a song: another app, a call or notification, or headphones / Bluetooth)`)
         setPlaying(false); setSessionState('paused'); syncPosition(audio); saveNow()
@@ -1270,6 +1278,7 @@ export function PlayerProvider({ children }) {
       waiting: () => { setBuffering(true); if (!audio.seeking) log('waiting for the song to load', `at ${fmtTime(audio.currentTime)}`) },
       playing: () => {
         setBuffering(false)
+        setSessionState('playing'); syncPosition(audio) // the lock screen always matches what is really playing
         skipStreak.current = 0
         if (loadFails.current.id === live.current.queue[live.current.index]?.id) loadFails.current.tries = 0
         if (audio.currentTime < 1) log('playing', `[${playerState(audio)}] lock screen: ${navigator.mediaSession?.playbackState ?? 'n/a'}`)
@@ -1304,10 +1313,33 @@ export function PlayerProvider({ children }) {
         setPlaying(!audio.paused) // back on screen: show what is really happening
         if (audio.ended && !audio.loop && !gapTimer.current) next(true) // the song ended while the phone had paused the page: carry on
         else if (pendingPlay.current && audio.paused) audio.play().catch(() => {}) // the phone refused earlier: try again now
+        else if (interrupted.current && audio.paused) {
+          // Back after a call: carry on. Waits a moment, because the phone reports a headphone change only once the
+          // app is on screen again, and the music must never jump to the loudspeaker.
+          const i = interrupted.current
+          setTimeout(() => {
+            if (interrupted.current !== i || !audio.paused || document.visibilityState === 'hidden') return
+            interrupted.current = null
+            const cur = live.current.queue[live.current.index]
+            if (cur?.id !== i.id || Date.now() - i.at > RESUME_WITHIN) return
+            if (outputChangedAt.current > i.at - 3000) return log('not carrying on', 'headphones or Bluetooth changed while the music was stopped')
+            log('carrying on after the interruption', `(stopped ${Math.round((Date.now() - i.at) / 1000)} s ago)`)
+            audio.play().catch((e) => log('could not carry on', e?.name || 'error'))
+          }, 700)
+        }
         ensureAhead()
       }
     }
     const online = () => ensureAhead()
+    // Headphones or Bluetooth connected / removed. If that is what stopped the music, it must not start again by itself.
+    const onDevice = () => { outputChangedAt.current = Date.now() }
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDevice)
+    // The silent keep-alive (Android) must keep running while music plays, or the phone may drop the media
+    // notification at the next song change. If the phone stops it on its own, start it again.
+    const onKeepPause = () => setTimeout(() => {
+      if (!audio.paused && keep.paused && keepAliveOn()) { log('keep-alive was stopped by the phone', 'starting it again'); keepAlive(true) }
+    }, 1500)
+    keep.addEventListener('pause', onKeepPause)
     document.addEventListener('visibilitychange', onVisibility)
     const onPageHide = () => { closing.current = true; log('app closed'); saveNow() }
     const onPageShow = (e) => { if (e.persisted) closing.current = false }
@@ -1322,6 +1354,7 @@ export function PlayerProvider({ children }) {
       Object.entries(on).forEach(([e, f]) => audio.removeEventListener(e, f))
       document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('pagehide', onPageHide); window.removeEventListener('pageshow', onPageShow)
       document.removeEventListener('freeze', onFreeze); document.removeEventListener('resume', onResume); window.removeEventListener('online', online)
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDevice); keep.removeEventListener('pause', onKeepPause)
     }
   }, [])
   useEffect(() => { audio.volume = volume }, [volume])

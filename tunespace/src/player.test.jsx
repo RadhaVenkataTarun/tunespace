@@ -59,6 +59,8 @@ globalThis.URL.revokeObjectURL = () => {}
 globalThis.fetch = vi.fn(() => new Promise(() => {}))
 Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') })
 Object.defineProperty(navigator, 'userAgent', { configurable: true, get: () => ua })
+const devices = new EventTarget() // headphones / Bluetooth changes
+Object.defineProperty(navigator, 'mediaDevices', { configurable: true, get: () => devices })
 const { webcrypto } = await import('node:crypto')
 if (!globalThis.crypto?.subtle) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
 if (!File.prototype.arrayBuffer) File.prototype.arrayBuffer = function () { return new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsArrayBuffer(this) }) }
@@ -221,6 +223,42 @@ describe('screen off (Android)', () => {
     render(<PlayerProvider><Grab /></PlayerProvider>); await wait(30)
     await act(async () => { ctx.play(S('A'), ctx.songs) })
     expect(keep().getAttribute('src')).toBeNull()
+  })
+  it('after a call, the music carries on when you come back to the app', async () => {
+    await at(40)
+    hidden = true
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await act(async () => { main().pause() }) // the phone stops the music for a call
+    expect(ctx.playing).toBe(false)
+    expect(keep().paused).toBe(true)
+    hidden = false
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await wait(800)
+    expect(main().paused).toBe(false); expect(ctx.playing).toBe(true); expect(keep().paused).toBe(false)
+    expect(ctx.current.title).toBe('A')
+    expect(logText()).toMatch(/carrying on after the interruption/)
+  })
+  it('never carries on after your own pause, or when headphones were removed', async () => {
+    await at(40)
+    await act(async () => { ctx.toggle() }) // you paused it
+    hidden = true; await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    hidden = false; await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await wait(800)
+    expect(main().paused).toBe(true)
+    await act(async () => { ctx.toggle() })
+    await act(async () => { main().pause() }) // the phone stops it...
+    await act(async () => { devices.dispatchEvent(new Event('devicechange')) }) // ...because the headphones came out
+    hidden = true; await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    hidden = false; await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await wait(800)
+    expect(main().paused).toBe(true)
+    expect(logText()).toMatch(/not carrying on/)
+  })
+  it('the keep-alive is started again if the phone stops it while music plays', async () => {
+    await act(async () => { keep().pause() })
+    await wait(1600)
+    expect(keep().paused).toBe(false)
+    expect(logText()).toMatch(/keep-alive was stopped by the phone/)
   })
   it('the phone pausing a brand-new song is undone once; your own pause never', async () => {
     hidden = true
