@@ -20,7 +20,7 @@ From the `tunespace-phase1` folder:
 ```powershell
 python -m venv doctor\venv
 doctor\venv\Scripts\activate
-pip install -r doctor\requirements.txt
+pip install -r doctor\requirements-dev.txt   # the Doctor + what its tests need
 copy doctor\.env.example doctor\.env
 notepad doctor\.env
 ```
