@@ -42,6 +42,28 @@ CREATE TABLE IF NOT EXISTS plays (
   id INTEGER PRIMARY KEY AUTOINCREMENT, song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE, played_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS plays_time ON plays (played_at);
+-- TuneSpace Doctor: problems the app noticed (server crashes, errors in the app on your phone or computer).
+-- Only ever added to; never needed for your library. Old events are trimmed (see monitoring.py).
+CREATE TABLE IF NOT EXISTS doctor_issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  signature TEXT NOT NULL UNIQUE,   -- the same problem always gets the same signature, so repeats become one issue
+  source TEXT NOT NULL,             -- server | client
+  severity TEXT NOT NULL,           -- critical | high | medium | low
+  title TEXT NOT NULL,
+  route TEXT,
+  status TEXT NOT NULL DEFAULT 'open',  -- open | resolved | ignored
+  count INTEGER NOT NULL DEFAULT 0,
+  first_seen REAL NOT NULL, last_seen REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS doctor_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  issue_id INTEGER NOT NULL REFERENCES doctor_issues(id) ON DELETE CASCADE,
+  at REAL NOT NULL,
+  method TEXT, path TEXT, status INTEGER,
+  message TEXT NOT NULL,
+  detail TEXT                       -- JSON: traceback or stack, request parameters (passwords and tokens hidden)
+);
+CREATE INDEX IF NOT EXISTS doctor_events_issue ON doctor_events (issue_id, at);
 """
 
 

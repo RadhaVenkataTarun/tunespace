@@ -1,0 +1,80 @@
+"""The Doctor's own small database (doctor/data/doctor.db, on this computer only).
+
+It keeps every health-check result, and groups failures into issues the same way the TuneSpace server does:
+the same check failing the same way is one issue with a count. When the check passes again, the issue is
+marked resolved automatically; if it fails again later, it opens again.
+"""
+import sqlite3
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS health_checks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at REAL NOT NULL, run_id TEXT NOT NULL, check_name TEXT NOT NULL,
+  ok INTEGER NOT NULL, status INTEGER, ms INTEGER, problem TEXT, message TEXT
+);
+CREATE INDEX IF NOT EXISTS health_checks_at ON health_checks (at);
+CREATE TABLE IF NOT EXISTS health_issues (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  signature TEXT NOT NULL UNIQUE, check_name TEXT NOT NULL, problem TEXT NOT NULL,
+  severity TEXT NOT NULL, title TEXT NOT NULL, last_message TEXT,
+  status TEXT NOT NULL DEFAULT 'open', count INTEGER NOT NULL DEFAULT 0,
+  first_seen REAL NOT NULL, last_seen REAL NOT NULL
+);
+"""
+KEEP_DAYS = 30
+
+
+class Store:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.con = sqlite3.connect(path)
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(SCHEMA)
+
+    def close(self):
+        self.con.close()
+
+    def save(self, run_id: str, result) -> None:
+        """Stores one check result and updates its issue."""
+        now = time.time()
+        self.con.execute(
+            "INSERT INTO health_checks (at, run_id, check_name, ok, status, ms, problem, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (now, run_id, result.name, int(result.ok), result.status, result.ms, result.problem, result.message),
+        )
+        if result.problem:
+            sig = f"health:{result.name}:{result.problem}"
+            row = self.con.execute("SELECT id FROM health_issues WHERE signature = ?", (sig,)).fetchone()
+            if row is None:
+                self.con.execute(
+                    "INSERT INTO health_issues (signature, check_name, problem, severity, title, last_message, count, first_seen, last_seen)"
+                    " VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                    (sig, result.name, result.problem, result.severity, result.title, result.message, now, now),
+                )
+            else:
+                self.con.execute(
+                    "UPDATE health_issues SET count = count + 1, last_seen = ?, last_message = ?, severity = ?,"
+                    " status = CASE WHEN status = 'resolved' THEN 'open' ELSE status END WHERE id = ?",
+                    (now, result.message, result.severity, row["id"]),
+                )
+        # A check that works now closes its other open problems (a "slow" or "nearly full" warning stays open
+        # while it is still true). A skipped check (for example: no songs to try) proves nothing, so it closes nothing.
+        if result.ok and not result.skipped:
+            self.con.execute(
+                "UPDATE health_issues SET status = 'resolved' WHERE check_name = ? AND status = 'open' AND problem != ?",
+                (result.name, result.problem or ""),
+            )
+        self.con.execute("DELETE FROM health_checks WHERE at < ?", (now - KEEP_DAYS * 86400,))
+        self.con.commit()
+
+    def issues(self, status: str = "open") -> list[dict]:
+        order = "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END"
+        where, args = ("", []) if status == "all" else (" WHERE status = ?", [status])
+        return [dict(r) for r in self.con.execute(f"SELECT * FROM health_issues{where} ORDER BY {order}, last_seen DESC", args)]
+
+    def last_run(self) -> list[dict]:
+        row = self.con.execute("SELECT run_id FROM health_checks ORDER BY id DESC LIMIT 1").fetchone()
+        if row is None:
+            return []
+        return [dict(r) for r in self.con.execute("SELECT * FROM health_checks WHERE run_id = ? ORDER BY id", (row["run_id"],))]

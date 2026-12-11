@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
 import AuthScreen from './components/AuthScreen'
+import ErrorBoundary from './components/ErrorBoundary'
+import { installErrorReporter } from './errorReporter'
 import { PlayerProvider } from './player'
 import { API_ORIGIN, api, getAuth, hasAuth, saveAuth, setLogoutHandler } from './api'
 import { hasLibrary } from './offline'
@@ -80,11 +82,14 @@ function Root() {
   return <Gate /> // (the opening animation is part of index.html, so it starts before the app does)
 }
 
+installErrorReporter() // TuneSpace Doctor: report errors in the app to the server
 homeUnderneath() // installed app opened on another page: back goes to Home first
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <BrowserRouter>
-      <Root />
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <Root />
+      </BrowserRouter>
+    </ErrorBoundary>
   </StrictMode>
 )
