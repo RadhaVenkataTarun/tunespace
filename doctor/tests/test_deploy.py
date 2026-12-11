@@ -93,7 +93,8 @@ def world(tmp_path, monkeypatch):
     cfg = dataclasses.replace(settings(), api="http://testserver", app="", username=USER, password=PASSWORD,
                               repo_dir=tmp_path / "project", data_dir=tmp_path / "doctor-data", monitor_minutes=3,
                               monitor_every_seconds=60, deploy_wait_minutes=1, smtp_host="smtp.example.com",
-                              smtp_user="me@example.com", smtp_password="app-password", email_to="me@example.com")
+                              smtp_user="me@example.com", smtp_password="app-password", email_to="me@example.com",
+                              notify_via="email", telegram_token="", telegram_chat_id="")  # this file checks reports by email
     store = Store(cfg.data_dir / "doctor.db")
     yield {"cfg": cfg, "http": http, "api": TuneSpaceAPI(cfg, http), "store": store, "repo": repo, "origin": origin,
            "base": base, "fix": fix, "render": render, "headers": h}
@@ -226,3 +227,14 @@ def test_watch_alerts_once_and_picks_only_repeated_serious_crashes(w, monkeypatc
     assert pick_issue(w["api"], w["store"], w["cfg"]) == "S1"                      # the crash, seen several times
     w["store"].save_fix({"issue": "S1", "status": "escalated"}, "m", "r")
     assert pick_issue(w["api"], w["store"], w["cfg"]) is None                      # tried today: not again
+
+
+def test_deploy_reports_go_to_telegram(w, monkeypatch):
+    from doctor.deploy import telegram
+    calls = []
+    monkeypatch.setattr(telegram, "_call", lambda cfg, method, http=None, **kw: calls.append((method, kw)) or {"ok": True})
+    w["cfg"] = dataclasses.replace(w["cfg"], notify_via="telegram", telegram_token="1:T", telegram_chat_id="42")
+    r = deploy(w, issue="S1")
+    assert r["status"] == "deployed" and r["email"] == "sent (Telegram)"
+    assert calls[0][0] == "sendMessage" and "Fixed and deployed: S1" in calls[0][1]["json"]["text"]
+    assert calls[1][0] == "sendDocument" and FakeSMTP.sent == []  # Telegram only, no email

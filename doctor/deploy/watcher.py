@@ -2,7 +2,7 @@
 
 Every CHECK_EVERY_MINUTES:
 1. runs the health checks;
-2. emails you when a critical check fails (at most once every 6 hours per problem);
+2. alerts you (Telegram or email) when a critical check fails (at most once every 6 hours per problem);
 3. with AUTO_HEAL=on: heals ONE new server crash (critical or high, seen at least twice, not tried in the last
    24 hours), at most HEAL_PER_DAY a day, and only fixes at the auto-fix level are deployed without you.
 """
@@ -15,7 +15,7 @@ from ..api_client import TuneSpaceAPI
 from ..config import settings
 from ..health.runner import run_once
 from ..store import Store
-from . import emailer
+from . import notify
 from .flow import heal
 
 DAY = 86400
@@ -39,9 +39,9 @@ def one_round(cfg, http, api, store, llm=None, log=print) -> dict:
     alerted = []
     for r in bad:
         if store.should_alert(f"health:{r.name}"):
-            problem = emailer.send(cfg, f"TuneSpace problem: {r.title}", f"{r.title}\n\n{r.message}\n\nChecked at {datetime.now():%d %b %Y %H:%M}.")
+            problem = notify.send(cfg, f"TuneSpace problem: {r.title}", f"{r.title}\n\n{r.message}\n\nChecked at {datetime.now():%d %b %Y %H:%M}.")
             alerted.append(r.name)
-            log(f"   alert email: {problem or 'sent'}")
+            log(f"   alert: {problem or 'sent (' + notify.where(cfg) + ')'}")
     healed = None
     if cfg.auto_heal and llm is not None and not bad:  # never heal while the server itself is down
         try:
@@ -66,7 +66,7 @@ def run_watch():
         except LLMSetupError as e:
             print(f"AUTO_HEAL is on, but the AI model cannot start ({e}); only checking and alerting.")
     print(f"TuneSpace Doctor on duty: every {cfg.every_minutes:g} min; auto-heal {'ON' if llm else 'off'}; "
-          f"email {'on' if emailer.configured(cfg) else 'NOT set up'}. Stop with Ctrl+C.")
+          f"reports: {notify.where(cfg) if notify.configured(cfg) else 'NOT set up'}. Stop with Ctrl+C.")
     http = httpx.Client(timeout=httpx.Timeout(70.0, connect=20.0))
     store = Store(cfg.data_dir / "doctor.db")
     api = TuneSpaceAPI(cfg, http)

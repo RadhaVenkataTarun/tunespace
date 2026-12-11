@@ -8,12 +8,12 @@
   6. live       wait until Render runs the new version (or roll back if it never does)
   7. watch      MONITOR_MINUTES of health checks, new crashes, the fixed issue, library counts
   8. decide     worse → push revert commits (rollback) and wait for them; fine → mark the issue resolved
-  9. report     saved, and emailed to you
+  9. report     saved, and sent to you (Telegram or email)
 """
 import time
 from pathlib import Path
 
-from . import emailer
+from . import notify
 from .backup import BackupError, download_backup
 from .live import wait_live
 from .monitor import snapshot, watch
@@ -101,9 +101,9 @@ def _finish(r: dict, cfg, store, start: float, log) -> dict:
                "rollback_failed": f"ACTION NEEDED, rollback failed: {r.get('issue') or r['branch']}"}.get(
         r["status"], f"Not deployed: {r.get('issue') or r['branch']}")
     attach = [path] + ([Path(p) for p in [r.get("fix_report_path")] if p])
-    problem = emailer.send(cfg, subject, text, attach)
-    r["email"] = problem or f"sent to {cfg.email_to}"
-    log(f"   email: {r['email']}")
+    problem = notify.send(cfg, subject, text, attach)
+    r["email"] = problem or f"sent ({notify.where(cfg)})"
+    log(f"   report: {r['email']}")
     return r
 
 
@@ -156,6 +156,6 @@ def heal(issue: str, cfg, llm, api, http, store, ask=None, log=print, sleep=None
                "propose_only": f"Your decision needed: {issue} touches data (suggestion only)"}.get(
         status, f"Could not fix {issue} automatically")
     body = text + (f"\nTo deploy it after reading: python -m doctor deploy {fix['branch']} --approve\n" if fix.get("branch") else "")
-    problem = emailer.send(cfg, subject, body, [path])
-    log(f"   email: {problem or 'sent to ' + cfg.email_to}")
+    problem = notify.send(cfg, subject, body, [path])
+    log(f"   report: {problem or 'sent (' + notify.where(cfg) + ')'}")
     return {"status": "not_deployed", "fix": fix, "reasons": [subject], "email": problem}

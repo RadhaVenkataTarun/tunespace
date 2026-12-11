@@ -81,7 +81,8 @@ touched, and nothing is merged, pushed or deployed (Phase 4). If it does not suc
 ## Phase 4: deploy, watch, roll back, report
 
 ```powershell
-python -m doctor email-test                       # check the email settings
+python -m doctor telegram-setup                   # find your Telegram chat id (message your bot first)
+python -m doctor notify-test                      # send a test report (Telegram, or email)
 python -m doctor deploy doctor/fix-s3-20261212-1015   # deploy a fix branch (asks you first)
 python -m doctor heal S3                          # fix S3 and deploy it in one go
 python -m doctor deploys                          # the deploys so far
@@ -93,7 +94,7 @@ dependencies or settings → measure before → **back up the live library** (`/
 no backup, no deploy) → `git push` to main → wait until Render runs the new commit (`/api/version`, and the app
 page's `tunespace-commit` tag) → **watch for 10 minutes** → if worse (a check that passed now fails twice, a new
 crash, the fixed problem again, or fewer songs, playlists, favourites or cloud bytes): **push revert commits**
-(never a force-push) and wait for them → report by email. Backups are kept in `doctor\data\backups\`.
+(never a force-push) and wait for them → report by Telegram (or email; `NOTIFY_VIA` in `.env`). Backups are kept in `doctor\data\backups\`.
 
 ## Data safety
 

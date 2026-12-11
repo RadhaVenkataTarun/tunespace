@@ -13,7 +13,8 @@
   python -m doctor deploy BRANCH    back up, deploy a fix branch, watch 10 min, roll back if worse, email a report
   python -m doctor heal S3          fix S3 and deploy it (asks you first if it changes dependencies or settings)
   python -m doctor deploys          the deploys so far
-  python -m doctor email-test       send a test email
+  python -m doctor notify-test      send a test report (Telegram or email)
+  python -m doctor telegram-setup   find your Telegram chat id (after you sent your bot a message)
   python -m doctor watch            health checks every few minutes, emails when TuneSpace breaks, and with
                                     AUTO_HEAL=on fixes and deploys new crashes by itself
 """
@@ -94,7 +95,9 @@ def main(argv=None) -> int:
     hl = sub.add_parser("heal", help="fix an issue and deploy the fix")
     hl.add_argument("issue_ref")
     sub.add_parser("deploys", help="list the deploys so far")
-    sub.add_parser("email-test", help="send a test email")
+    sub.add_parser("notify-test", help="send a test report (Telegram or email)")
+    sub.add_parser("email-test", help=argparse.SUPPRESS)
+    sub.add_parser("telegram-setup", help="find your Telegram chat id (send your bot a message first)")
     sub.add_parser("watch", help="keep checking; email when TuneSpace breaks; AUTO_HEAL=on fixes crashes by itself")
     a = p.parse_args(argv)
     if a.cmd == "health":
@@ -127,12 +130,29 @@ def main(argv=None) -> int:
             print("No deploys yet.")
         for d in rows:
             print(f"{ago(d['at']):<14}{(d['issue'] or '-'):<6}{d['status']:<16}{d['branch']}  {d['reasons'] or ''}"[:200])
-    elif a.cmd == "email-test":
-        from .deploy import emailer
+    elif a.cmd in ("notify-test", "email-test"):
+        from .deploy import notify
         cfg = settings()
-        problem = emailer.send(cfg, "Test email", "If you can read this, TuneSpace Doctor can email you its reports.")
-        print(problem or f"Sent to {cfg.email_to}. Check your inbox (and the spam folder).")
+        problem = notify.send(cfg, "Test message", "If you can read this, TuneSpace Doctor can send you its reports.")
+        print(problem or f"Sent ({notify.where(cfg)}). Check it now.")
         return 1 if problem else 0
+    elif a.cmd == "telegram-setup":
+        from .deploy import telegram
+        cfg = settings()
+        if not cfg.telegram_token:
+            print("First put your bot's token in doctor/.env: TELEGRAM_BOT_TOKEN=... (from @BotFather)")
+            return 2
+        try:
+            chats = telegram.find_chat_ids(cfg)
+        except Exception as e:
+            print(telegram._hide(f"Telegram did not answer: {type(e).__name__}: {e}. Is the token right?", cfg))
+            return 1
+        if not chats:
+            print("No messages yet. Open your bot in Telegram, press Start (or send 'hi'), then run this again.")
+            return 1
+        for chat_id, name in chats:
+            print(f"Chat with {name}: TELEGRAM_CHAT_ID={chat_id}")
+        print("Copy that line into doctor/.env, then run: python -m doctor notify-test")
     elif a.cmd == "watch":
         from .deploy.watcher import run_watch
         run_watch()

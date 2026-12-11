@@ -6,7 +6,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 DOCTOR_DIR = Path(__file__).resolve().parent
-load_dotenv(DOCTOR_DIR / ".env")
+# Tests set DOCTOR_NO_DOTENV, so they never use your real keys, password, bot or email (see tests/conftest.py).
+if not os.getenv("DOCTOR_NO_DOTENV"):
+    load_dotenv(DOCTOR_DIR / ".env")
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,9 @@ class Settings:
     smtp_user: str = ""
     smtp_password: str = ""
     email_to: str = ""
+    notify_via: str = "auto"           # telegram | email | auto (Telegram if set up, else email)
+    telegram_token: str = ""
+    telegram_chat_id: str = ""
     auto_heal: bool = False            # `watch`: fix and deploy new crashes by itself
     heal_per_day: int = 3
 
@@ -75,6 +80,9 @@ def settings() -> Settings:
         smtp_user=os.getenv("SMTP_USER", "").strip(),
         smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
         email_to=os.getenv("EMAIL_TO", "").strip() or os.getenv("SMTP_USER", "").strip(),
+        notify_via=os.getenv("NOTIFY_VIA", "").strip().lower() or "auto",
+        telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+        telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
         auto_heal=os.getenv("AUTO_HEAL", "").strip().lower() in ("1", "true", "yes", "on"),
         heal_per_day=int(os.getenv("HEAL_PER_DAY", "").strip() or 3),
     )
