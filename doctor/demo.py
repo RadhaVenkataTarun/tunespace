@@ -40,6 +40,18 @@ def make_copy(repo: Path, dest: Path) -> Path:
     return dest
 
 
+def init_git(root: Path) -> None:
+    """Gives the temporary copy its own git history (main = the code with the planted bug), so the fixer can branch."""
+    import git
+    from .fixer.git_ops import AUTHOR
+    (root / ".gitignore").write_text("node_modules/\nvenv/\ndata/\n__pycache__/\n.pytest_cache/\n.env\n", encoding="utf-8")
+    repo = git.Repo.init(root, initial_branch="main")
+    repo.git.add("-A")
+    with repo.git.custom_environment(**AUTHOR):
+        repo.git.commit("-m", "Practice copy of TuneSpace (with a planted bug)", "--no-verify")
+    repo.close()
+
+
 def trigger(backend: Path, data_dir: Path) -> Path:
     """Runs the copied (buggy) server in memory and makes it crash once. Returns its database file."""
     saved_env = {k: os.environ.get(k) for k in [*SAFE_ENV, "TUNESPACE_DATA_DIR"]}

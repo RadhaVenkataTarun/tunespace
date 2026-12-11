@@ -14,6 +14,7 @@ from langgraph.prebuilt import ToolNode
 from pydantic import BaseModel, Field
 
 from . import policy
+from .llm import invoke
 from .prompts import CONCLUDE, SYSTEM
 
 
@@ -38,7 +39,7 @@ def build_graph(llm, tools, max_steps: int = 25):
     with_tools = llm.bind_tools(tools)
 
     def investigate(state: State):
-        reply = with_tools.invoke(state["messages"])
+        reply = invoke(with_tools, state["messages"])
         return {"messages": [reply], "steps": state.get("steps", 0) + 1}
 
     def route(state: State):
@@ -71,15 +72,18 @@ def build_graph(llm, tools, max_steps: int = 25):
 def _structured(llm, msgs) -> Diagnosis:
     """Asks for the Diagnosis in its exact shape. If the model cannot do structured output, asks for JSON instead."""
     try:
-        out = llm.with_structured_output(Diagnosis).invoke(msgs)
+        out = invoke(llm.with_structured_output(Diagnosis), msgs)
         if isinstance(out, Diagnosis):
             return out
         if isinstance(out, dict):
             return Diagnosis(**out)
     except Exception as e:
+        from .llm import QuotaUsedUp
+        if isinstance(e, QuotaUsedUp):
+            raise
         print(f"  (structured answer failed: {type(e).__name__}; asking for JSON instead)")
     import json, re
-    raw = llm.invoke(msgs + [HumanMessage("Answer with ONLY a JSON object with the fields: " + ", ".join(Diagnosis.model_fields))]).content
+    raw = invoke(llm, msgs + [HumanMessage("Answer with ONLY a JSON object with the fields: " + ", ".join(Diagnosis.model_fields))]).content
     text = raw if isinstance(raw, str) else " ".join(p.get("text", "") for p in raw if isinstance(p, dict))
     match = re.search(r"\{.*\}", text, re.S)
     return Diagnosis(**json.loads(match.group(0))) if match else Diagnosis(
@@ -116,3 +120,25 @@ def diagnose(issue_ref: str, llm, tools, max_steps: int = 25) -> dict:
         "metrics": {**_usage(state["messages"]), "tool_calls": tool_calls, "steps": state.get("steps", 0),
                     "seconds": round(time.time() - start, 1), "hit_step_limit": state.get("steps", 0) >= max_steps},
     }
+
+
+def run_tool_loop(llm, tools, messages: list, max_steps: int = 20) -> tuple[list, int]:
+    """The model works with the tools until it stops asking for them (or max_steps). Used by each fixer stage.
+    Returns all messages and the number of model steps."""
+    with_tools = llm.bind_tools(tools)
+
+    def act(state: State):
+        return {"messages": [invoke(with_tools, state["messages"])], "steps": state.get("steps", 0) + 1}
+
+    def route(state: State):
+        last = state["messages"][-1]
+        return "tools" if isinstance(last, AIMessage) and last.tool_calls and state.get("steps", 0) < max_steps else END
+
+    g = StateGraph(State)
+    g.add_node("act", act)
+    g.add_node("tools", ToolNode(tools))
+    g.add_edge(START, "act")
+    g.add_conditional_edges("act", route, {"tools": "tools", END: END})
+    g.add_edge("tools", "act")
+    out = g.compile().invoke({"messages": messages, "steps": 0}, {"recursion_limit": 2 * max_steps + 10})
+    return out["messages"], out.get("steps", 0)

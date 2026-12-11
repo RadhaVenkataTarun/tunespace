@@ -8,3 +8,5 @@ langchain-google-genai>=4.0
 langchain-groq>=1.0
 langchain-ollama>=1.0
 langchain-openai>=1.0
+# Phase 3: fixing on a git branch
+GitPython>=3.1

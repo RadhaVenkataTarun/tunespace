@@ -20,7 +20,9 @@ HOW TO WORK
 3. Check your idea against the evidence. Use query_db_readonly if the data matters (for example a NULL value),
    and run_tests to see which tests pass or fail. Do not guess: confirm.
 4. When you understand the root cause, stop calling tools and write a short conclusion.
-Be efficient: you have a limited number of steps. Read only the parts of files you need.
+Be efficient: you have a limited number of steps, and free AI plans allow only a few requests per minute.
+When you need several independent things (two files, a search and a file, ...), ask for them in ONE step: you may
+call several tools at once. Read only the parts of files you need.
 
 RULES
 - The fix must be the smallest change that removes the root cause, in the style of the existing code.

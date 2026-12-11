@@ -2,7 +2,7 @@
 
 An agent that finds problems in TuneSpace, explains them and (in later phases) fixes them, without ever losing data.
 
-**Phase 1: finding problems. Phase 2: explaining them (the AI diagnosis agent).**
+**Phase 1: finding problems. Phase 2: explaining them. Phase 3: fixing them on a new git branch.**
 
 | Where | What it notices |
 |---|---|
@@ -55,6 +55,28 @@ Its tools only look: `list_files`, `read_file`, `search_code`, `query_db_readonl
 
 The AI model is set in `doctor\.env` (`LLM_PROVIDER=gemini|groq|ollama|openai`).
 
+## Phase 3: the fixer
+
+```powershell
+python -m doctor fix --demo     # practice: the whole fix on a temporary copy of the project with a planted bug
+python -m doctor fix S3         # diagnose + fix a real issue on a NEW branch (commit your own work first)
+python -m doctor fixes          # the fixes tried so far
+```
+
+A LangGraph state machine: **diagnose → write a failing test → fix → verify → commit**, where code (not the
+model) decides each step:
+
+1. **Diagnose** (Phase 2). If the fix would touch the database, existing data or stored files: stop (propose only).
+2. **Reproduce**: the agent writes a NEW test (`tests/test_doctor_*.py` or `*.doctor.test.jsx`). Code runs it and
+   accepts it only if it FAILS for a real reason (not an import error or a missing fixture). At most 3 tries.
+3. **Fix**: the agent edits source files only (never tests, never protected files). At most 3 tries.
+4. **Verify**: the safety scanner reads the real git diff; the new test must pass; the WHOLE test suite must pass;
+   the original crashing request is replayed on a copy of your library (500 before, not 500 after).
+5. **Commit** on `doctor/fix-<issue>-<time>`: one commit with the test, one with the fix.
+
+All of this happens in a separate git worktree (`doctor\data\worktrees\`): your own folder and `main` are never
+touched, and nothing is merged, pushed or deployed (Phase 4). If it does not succeed, the branch is deleted.
+
 ## Data safety
 
 - The health checks only **read**: no upload, edit, delete, favourite or play count, ever.
@@ -66,6 +88,10 @@ The AI model is set in `doctor\.env` (`LLM_PROVIDER=gemini|groq|ollama|openai`).
   the project.
 - Its database tool works on a COPY, opened read-only; only SELECT is allowed, and password hashes read as empty.
 - Tests it runs use a throwaway library, with Backblaze switched off and no keys or passwords passed on.
+- The fixer can only create a new test file and edit existing source files; the safety scanner refuses deleted or
+  renamed files, protected files (db.py, dbsync.py, storage.py, cleanup_cloud.py, monitoring.py, doctor/), secrets,
+  changed existing tests, data-changing code (DROP, DELETE, UPDATE, ALTER, file or Backblaze deletion) and changes
+  over 150 lines. Dependency or settings changes are allowed on the branch but marked "ask before deploying".
 - The permission level is decided by code from what the suggested patch touches (schema, data, stored files =
   propose only), and can only be raised, never lowered, compared with the model's own opinion.
 

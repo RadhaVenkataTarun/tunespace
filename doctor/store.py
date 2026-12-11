@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS health_issues (
 );
 """
 KEEP_DAYS = 30
+FIX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fixes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at REAL NOT NULL, issue TEXT NOT NULL, status TEXT NOT NULL, branch TEXT, base TEXT,
+  test_tries INTEGER, fix_tries INTEGER, seconds REAL, model_calls INTEGER, tokens INTEGER, model TEXT, report TEXT
+);
+"""
 
 
 class Store:
@@ -32,7 +39,7 @@ class Store:
         # check_same_thread=False: the agent's tools run in a helper thread (one at a time, never together)
         self.con = sqlite3.connect(path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
-        self.con.executescript(SCHEMA)
+        self.con.executescript(SCHEMA + FIX_SCHEMA)
 
     def close(self):
         self.con.close()
@@ -68,6 +75,18 @@ class Store:
             )
         self.con.execute("DELETE FROM health_checks WHERE at < ?", (now - KEEP_DAYS * 86400,))
         self.con.commit()
+
+    def save_fix(self, r: dict, model: str, report_path: str) -> None:
+        u = r.get("usage") or {}
+        self.con.execute(
+            "INSERT INTO fixes (at, issue, status, branch, base, test_tries, fix_tries, seconds, model_calls, tokens, model, report)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (time.time(), r.get("issue"), r.get("status"), r.get("branch"), r.get("base"), r.get("test_tries"), r.get("fix_tries"),
+             r.get("seconds"), u.get("model_calls"), u.get("tokens"), model, report_path))
+        self.con.commit()
+
+    def fixes(self) -> list[dict]:
+        return [dict(r) for r in self.con.execute("SELECT * FROM fixes ORDER BY id DESC LIMIT 50")]
 
     def issues(self, status: str = "open") -> list[dict]:
         order = "CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END"

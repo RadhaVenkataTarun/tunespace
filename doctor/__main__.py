@@ -7,6 +7,9 @@
   python -m doctor issue 7          one server / app issue with its latest events and traceback
   python -m doctor diagnose S3      the AI agent explains issue S3 (or H2) and suggests a fix (changes nothing)
   python -m doctor demo             practice: plant a bug in a temporary COPY of the code and let the agent find it
+  python -m doctor fix S3           diagnose + fix S3 on a NEW git branch (test first; nothing is merged or deployed)
+  python -m doctor fix --demo       practice: the whole fix, on a temporary copy of the project with a planted bug
+  python -m doctor fixes            the fixes tried so far
 """
 import argparse
 import json
@@ -75,6 +78,10 @@ def main(argv=None) -> int:
     dg = sub.add_parser("diagnose", help="the AI agent explains an issue and suggests a fix (changes nothing)")
     dg.add_argument("issue_ref", help="for example S3 (server / app issue) or H2 (health-check issue)")
     sub.add_parser("demo", help="plant a bug in a temporary copy of the code and let the agent find it (safe)")
+    fx = sub.add_parser("fix", help="diagnose and fix an issue on a new git branch (nothing is merged or deployed)")
+    fx.add_argument("issue_ref", nargs="?", help="for example S3 or H2")
+    fx.add_argument("--demo", action="store_true", help="practice on a temporary copy of the project with a planted bug")
+    sub.add_parser("fixes", help="list the fixes tried so far")
     a = p.parse_args(argv)
     if a.cmd == "health":
         if a.once:
@@ -89,6 +96,19 @@ def main(argv=None) -> int:
         return run_diagnosis(a.issue_ref)
     elif a.cmd == "demo":
         return run_demo_command()
+    elif a.cmd == "fix":
+        if not a.demo and not a.issue_ref:
+            print("Say which issue to fix, for example: python -m doctor fix S3   (or practice: python -m doctor fix --demo)")
+            return 2
+        return run_fix_command(None if a.demo else a.issue_ref)
+    elif a.cmd == "fixes":
+        store = Store(settings().data_dir / "doctor.db")
+        rows = store.fixes()
+        store.close()
+        if not rows:
+            print("No fixes tried yet.")
+        for f in rows:
+            print(f"{ago(f['at']):<14}{f['issue']:<6}{f['status']:<22}{f['branch'] or '-'}")
     return 0
 
 
@@ -147,6 +167,65 @@ def run_demo_command() -> int:
         print(f"  {'yes' if v else 'no ':<4} {k.replace('_', ' ')}")
     print(f"Saved: {save(text, cfg.data_dir, 'DEMO')}")
     return 0
+
+
+def run_fix_command(ref: str | None) -> int:
+    """ref None = the practice run on a temporary copy with a planted bug."""
+    import dataclasses
+    import shutil
+    import tempfile
+    from pathlib import Path
+    from .agent.llm import LLMSetupError, make_llm
+    from .agent.report import save
+    from .agent.tools import IssueSource
+    from .fixer.git_ops import GitError
+    from .fixer.pipeline import run_fix
+    from .fixer.report import to_markdown
+    cfg = settings()
+    try:
+        llm = make_llm(cfg)
+    except LLMSetupError as e:
+        print(f"Cannot start the AI model: {e}")
+        return 2
+    store = Store(cfg.data_dir / "doctor.db")
+    tmp = None
+    try:
+        if ref is None:
+            from .demo import make_copy, trigger, init_git
+            tmp = Path(tempfile.mkdtemp(prefix="doctor-fix-demo-"))
+            root = make_copy(cfg.repo_dir, tmp / "project")
+            init_git(root)
+            db_file = trigger(root / "tunespace-backend", tmp / "data")
+            print("Practice run: a temporary copy of the project, with its own git history and a planted bug")
+            print("(the song list crashes for songs without a picture). Your real project is not touched.\n")
+            issues = IssueSource(db_file=db_file)
+            run_cfg = dataclasses.replace(cfg, repo_dir=root, data_dir=tmp / "doctor-data", db_path=db_file)
+            ref = "S1"
+        else:
+            issues = IssueSource(api=TuneSpaceAPI(cfg), store=store)
+            issues.load(ref)
+            run_cfg = cfg
+            print(f"Fixing {ref.upper()} with {cfg.llm_provider} / {cfg.llm_model}. This can take several minutes on a free plan.\n")
+        result = run_fix(ref.upper(), llm, run_cfg, issues)
+        result["issue"] = ref.upper()
+        text = to_markdown(result, cfg.llm_provider, cfg.llm_model)
+        print("\n" + text)
+        path = save(text, cfg.data_dir, f"FIX-{'DEMO' if tmp else ref.upper()}")
+        store.save_fix({**result, "branch": None if tmp else result.get("branch")}, f"{cfg.llm_provider}/{cfg.llm_model}", str(path))
+        print(f"Saved: {path}")
+        if tmp:
+            print("(Practice run: the branch was made in the temporary copy and is deleted with it.)")
+        return 0 if result.get("status", "").startswith("fixed") else 1
+    except GitError as e:
+        print(f"Cannot fix: {e}")
+        return 1
+    except Exception as e:
+        print(f"The fix stopped: {type(e).__name__}: {e}")
+        return 1
+    finally:
+        store.close()
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

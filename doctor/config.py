@@ -25,9 +25,12 @@ class Settings:
     repo_dir: Path = DOCTOR_DIR.parent
     db_path: Path = DOCTOR_DIR.parent / "tunespace-backend" / "data" / "tunespace.db"
     max_steps: int = 25
+    llm_rpm: float = 0  # requests per minute the model may get (0 = no limit)
+    llm_context: int = 32768  # Ollama only: how much text the model can see at once (tokens)
 
 
 DEFAULT_MODELS = {"gemini": "gemini-3.5-flash", "groq": "openai/gpt-oss-120b", "ollama": "qwen3:8b", "openai": "gpt-5-mini"}
+DEFAULT_RPM = {"gemini": 5, "groq": 25, "openai": 0, "ollama": 0}  # free-plan speeds (change with LLM_RPM)
 KEY_NAMES = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY", "openai": "OPENAI_API_KEY", "ollama": ""}
 
 
@@ -47,4 +50,6 @@ def settings() -> Settings:
         repo_dir=Path(os.getenv("TUNESPACE_REPO", "").strip() or DOCTOR_DIR.parent),
         db_path=Path(os.getenv("TUNESPACE_DB", "").strip() or DOCTOR_DIR.parent / "tunespace-backend" / "data" / "tunespace.db"),
         max_steps=int(os.getenv("DOCTOR_MAX_STEPS", "").strip() or 25),
+        llm_rpm=float(os.getenv("LLM_RPM", "").strip() or DEFAULT_RPM.get(provider, 0)),
+        llm_context=int(os.getenv("LLM_CONTEXT", "").strip() or 32768),
     )

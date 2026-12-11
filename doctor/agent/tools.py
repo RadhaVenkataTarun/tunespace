@@ -31,6 +31,13 @@ SKIP_FILES = {"package-lock.json"}  # huge and machine-written; never useful for
 SAFE_ENV_FILES = {".env.example", ".env.production.example"}
 
 
+def venv_python(root: Path) -> str | None:
+    """The backend's own Python (tunespace-backend/venv), in the form this computer uses, if it exists."""
+    rel = "tunespace-backend/venv/Scripts/python.exe" if sys.platform == "win32" else "tunespace-backend/venv/bin/python"
+    p = Path(root) / rel
+    return str(p) if p.is_file() else None
+
+
 class Refused(Exception):
     """A request the safety rules do not allow. The message is shown to the model."""
 
@@ -49,7 +56,8 @@ def is_secret(name: str) -> bool:
 class Workspace:
     """The TuneSpace folder, seen through the safety rules."""
 
-    def __init__(self, root: Path, db_path: Path | None = None, log=print):
+    def __init__(self, root: Path, db_path: Path | None = None, log=print, python: str | None = None):
+        self.python = python  # the Python that runs backend tests (None: find tunespace-backend/venv, else this one)
         self.root = Path(root).resolve()
         self.db_path = Path(db_path) if db_path else None
         self.log = log
@@ -198,10 +206,10 @@ class Workspace:
         return env
 
     def backend_python(self) -> str:
-        for rel in ("tunespace-backend/venv/Scripts/python.exe", "tunespace-backend/venv/bin/python"):
-            if (self.root / rel).is_file():
-                return str(self.root / rel)
-        return sys.executable
+        if self.python:
+            return self.python
+        found = venv_python(self.root)
+        return found or sys.executable
 
     def run_tests(self, target: str = "backend", test_file: str = "", keyword: str = "") -> str:
         """Run the automated tests and get the result. target='backend' (pytest) or 'frontend' (vitest).
@@ -233,7 +241,9 @@ class Workspace:
             r = subprocess.run(cmd, cwd=folder, env=self.test_env(data_dir), capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=300)
         except subprocess.TimeoutExpired:
-            return "Tests did not finish within 5 minutes."
+            return "exit code -1 (FAILED): the tests did not finish within 5 minutes."
+        except OSError as e:
+            return f"exit code -1 (FAILED): the tests could not start ({e}). Is {cmd[0]} the right Python?"
         finally:
             shutil.rmtree(data_dir, ignore_errors=True)
         out = (r.stdout + "\n" + r.stderr).strip()
