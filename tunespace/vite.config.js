@@ -16,7 +16,9 @@ const fasterFirstPicture = {
         .replace(/<link rel="stylesheet" crossorigin href="(\/assets\/[^"]+\.css)">/g, (_, href) =>
           `<link rel="preload" as="style" crossorigin href="${href}" onload="this.ownerDocument.documentElement.classList.add('css-ready');this.onload=null;this.rel='stylesheet'">` +
           `<noscript><link rel="stylesheet" crossorigin href="${href}"></noscript>`)
-        .replace('</head>', `<style>html:not(.css-ready) #root{visibility:hidden}</style>` +
+        // which git commit this build is (Render sets RENDER_GIT_COMMIT); TuneSpace Doctor reads it after a deploy
+        .replace('</head>', `<meta name="tunespace-commit" content="${(process.env.RENDER_GIT_COMMIT || '').replace(/[^0-9a-f]/gi, '')}">` +
+          `<style>html:not(.css-ready) #root{visibility:hidden}</style>` +
           `<script>setTimeout(function(){document.documentElement.classList.add('css-ready')},2500)</script></head>`)
     },
   },

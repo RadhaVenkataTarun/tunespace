@@ -2,7 +2,8 @@
 
 An agent that finds problems in TuneSpace, explains them and (in later phases) fixes them, without ever losing data.
 
-**Phase 1: finding problems. Phase 2: explaining them. Phase 3: fixing them on a new git branch.**
+**Phase 1: finding problems. Phase 2: explaining them. Phase 3: fixing them on a new git branch.
+Phase 4: deploying them safely, with backup, monitoring, automatic rollback and email reports.**
 
 | Where | What it notices |
 |---|---|
@@ -76,6 +77,23 @@ model) decides each step:
 
 All of this happens in a separate git worktree (`doctor\data\worktrees\`): your own folder and `main` are never
 touched, and nothing is merged, pushed or deployed (Phase 4). If it does not succeed, the branch is deleted.
+
+## Phase 4: deploy, watch, roll back, report
+
+```powershell
+python -m doctor email-test                       # check the email settings
+python -m doctor deploy doctor/fix-s3-20261212-1015   # deploy a fix branch (asks you first)
+python -m doctor heal S3                          # fix S3 and deploy it in one go
+python -m doctor deploys                          # the deploys so far
+python -m doctor watch                            # on duty: checks, alert emails, and (AUTO_HEAL=on) self-healing
+```
+
+A deploy: check the branch (on top of what is live, only the Doctor's commits) → approval if it changes
+dependencies or settings → measure before → **back up the live library** (`/api/backup`, integrity-checked;
+no backup, no deploy) → `git push` to main → wait until Render runs the new commit (`/api/version`, and the app
+page's `tunespace-commit` tag) → **watch for 10 minutes** → if worse (a check that passed now fails twice, a new
+crash, the fixed problem again, or fewer songs, playlists, favourites or cloud bytes): **push revert commits**
+(never a force-push) and wait for them → report by email. Backups are kept in `doctor\data\backups\`.
 
 ## Data safety
 

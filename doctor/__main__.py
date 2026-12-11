@@ -10,6 +10,12 @@
   python -m doctor fix S3           diagnose + fix S3 on a NEW git branch (test first; nothing is merged or deployed)
   python -m doctor fix --demo       practice: the whole fix, on a temporary copy of the project with a planted bug
   python -m doctor fixes            the fixes tried so far
+  python -m doctor deploy BRANCH    back up, deploy a fix branch, watch 10 min, roll back if worse, email a report
+  python -m doctor heal S3          fix S3 and deploy it (asks you first if it changes dependencies or settings)
+  python -m doctor deploys          the deploys so far
+  python -m doctor email-test       send a test email
+  python -m doctor watch            health checks every few minutes, emails when TuneSpace breaks, and with
+                                    AUTO_HEAL=on fixes and deploys new crashes by itself
 """
 import argparse
 import json
@@ -82,6 +88,14 @@ def main(argv=None) -> int:
     fx.add_argument("issue_ref", nargs="?", help="for example S3 or H2")
     fx.add_argument("--demo", action="store_true", help="practice on a temporary copy of the project with a planted bug")
     sub.add_parser("fixes", help="list the fixes tried so far")
+    dp = sub.add_parser("deploy", help="back up, deploy a fix branch, watch it, roll back if worse, email a report")
+    dp.add_argument("branch")
+    dp.add_argument("--approve", action="store_true", help="you have read the fix and approve it (needed for dependency or settings changes)")
+    hl = sub.add_parser("heal", help="fix an issue and deploy the fix")
+    hl.add_argument("issue_ref")
+    sub.add_parser("deploys", help="list the deploys so far")
+    sub.add_parser("email-test", help="send a test email")
+    sub.add_parser("watch", help="keep checking; email when TuneSpace breaks; AUTO_HEAL=on fixes crashes by itself")
     a = p.parse_args(argv)
     if a.cmd == "health":
         if a.once:
@@ -101,6 +115,27 @@ def main(argv=None) -> int:
             print("Say which issue to fix, for example: python -m doctor fix S3   (or practice: python -m doctor fix --demo)")
             return 2
         return run_fix_command(None if a.demo else a.issue_ref)
+    elif a.cmd == "deploy":
+        return run_deploy_command(a.branch, a.approve)
+    elif a.cmd == "heal":
+        return run_heal_command(a.issue_ref)
+    elif a.cmd == "deploys":
+        store = Store(settings().data_dir / "doctor.db")
+        rows = store.deploys()
+        store.close()
+        if not rows:
+            print("No deploys yet.")
+        for d in rows:
+            print(f"{ago(d['at']):<14}{(d['issue'] or '-'):<6}{d['status']:<16}{d['branch']}  {d['reasons'] or ''}"[:200])
+    elif a.cmd == "email-test":
+        from .deploy import emailer
+        cfg = settings()
+        problem = emailer.send(cfg, "Test email", "If you can read this, TuneSpace Doctor can email you its reports.")
+        print(problem or f"Sent to {cfg.email_to}. Check your inbox (and the spam folder).")
+        return 1 if problem else 0
+    elif a.cmd == "watch":
+        from .deploy.watcher import run_watch
+        run_watch()
     elif a.cmd == "fixes":
         store = Store(settings().data_dir / "doctor.db")
         rows = store.fixes()
@@ -226,6 +261,60 @@ def run_fix_command(ref: str | None) -> int:
         store.close()
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _yes(question: str) -> bool:
+    try:
+        return input(f"{question} Type yes to continue: ").strip().lower() in ("yes", "y")
+    except EOFError:
+        return False
+
+
+def run_deploy_command(branch: str, approve: bool) -> int:
+    import httpx
+    from .deploy.flow import deploy_branch
+    cfg = settings()
+    store = Store(cfg.data_dir / "doctor.db")
+    fix = store.fix_for_branch(branch) or {}
+    if fix.get("status") == "fixed_needs_approval" and not approve:
+        approve = _yes(f"{branch} changes dependencies or settings (see its report: {fix.get('report')}).")
+    if not _yes(f"Deploy {branch} to {cfg.git_remote}/{cfg.git_branch} (Render will rebuild TuneSpace)?"):
+        print("Not deployed.")
+        return 1
+    http = httpx.Client(timeout=httpx.Timeout(70.0, connect=20.0))
+    try:
+        r = deploy_branch(branch, cfg, TuneSpaceAPI(cfg, http), http, store, approved=approve)
+        print("\n" + r["report"])
+        return 0 if r["status"] == "deployed" else 1
+    finally:
+        http.close()
+        store.close()
+
+
+def run_heal_command(ref: str) -> int:
+    import httpx
+    from .agent.llm import LLMSetupError, make_llm
+    from .deploy.flow import heal
+    cfg = settings()
+    try:
+        llm = make_llm(cfg)
+    except LLMSetupError as e:
+        print(f"Cannot start the AI model: {e}")
+        return 2
+    store = Store(cfg.data_dir / "doctor.db")
+    http = httpx.Client(timeout=httpx.Timeout(70.0, connect=20.0))
+    try:
+        api = TuneSpaceAPI(cfg, http)
+        print(f"Healing {ref.upper()}: fix on a new branch, then back up, deploy, watch and report.\n")
+        r = heal(ref.upper(), cfg, llm, api, http, store, ask=_yes)
+        print("\n" + (r.get("report") or "\n".join(r.get("reasons") or [])))
+        return 0 if r["status"] == "deployed" else 1
+    except Exception as e:
+        print(f"Healing stopped: {type(e).__name__}: {e}")
+        return 1
+    finally:
+        http.close()
+        store.close()
 
 
 if __name__ == "__main__":

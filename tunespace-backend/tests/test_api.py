@@ -105,3 +105,9 @@ def test_upload_size_limit(c, monkeypatch):
     monkeypatch.setattr(songs, "MAX_BYTES", 500)
     assert upload(c).status_code == 413
     assert list(db.UPLOAD_DIR.iterdir()) == []
+
+
+def test_version_shows_the_running_commit(c, monkeypatch):
+    assert c.get("/api/version").json() == {"commit": ""}
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "abc123")
+    assert c.get("/api/version").json() == {"commit": "abc123"}

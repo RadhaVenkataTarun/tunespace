@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS fixes (
   at REAL NOT NULL, issue TEXT NOT NULL, status TEXT NOT NULL, branch TEXT, base TEXT,
   test_tries INTEGER, fix_tries INTEGER, seconds REAL, model_calls INTEGER, tokens INTEGER, model TEXT, report TEXT
 );
+CREATE TABLE IF NOT EXISTS deploys (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at REAL NOT NULL, issue TEXT, branch TEXT NOT NULL, status TEXT NOT NULL, sha TEXT, rollback_sha TEXT,
+  backup TEXT, reasons TEXT, seconds REAL, report TEXT
+);
+CREATE TABLE IF NOT EXISTS alerts (key TEXT PRIMARY KEY, at REAL NOT NULL);
 """
 
 
@@ -84,6 +90,36 @@ class Store:
             (time.time(), r.get("issue"), r.get("status"), r.get("branch"), r.get("base"), r.get("test_tries"), r.get("fix_tries"),
              r.get("seconds"), u.get("model_calls"), u.get("tokens"), model, report_path))
         self.con.commit()
+
+    def save_deploy(self, r: dict, report_path: str) -> None:
+        self.con.execute(
+            "INSERT INTO deploys (at, issue, branch, status, sha, rollback_sha, backup, reasons, seconds, report)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (time.time(), r.get("issue"), r["branch"], r["status"], r.get("sha"), r.get("rollback_sha"),
+             (r.get("backup") or {}).get("path"), "; ".join(r.get("reasons") or []), r.get("seconds"), report_path))
+        self.con.commit()
+
+    def deploys(self) -> list[dict]:
+        return [dict(r) for r in self.con.execute("SELECT * FROM deploys ORDER BY id DESC LIMIT 50")]
+
+    def fix_for_branch(self, branch: str) -> dict | None:
+        row = self.con.execute("SELECT * FROM fixes WHERE branch = ? ORDER BY id DESC LIMIT 1", (branch,)).fetchone()
+        return dict(row) if row else None
+
+    def heals_since(self, since: float) -> int:
+        return self.con.execute("SELECT COUNT(*) FROM fixes WHERE at >= ?", (since,)).fetchone()[0]
+
+    def tried_since(self, issue: str, since: float) -> bool:
+        return self.con.execute("SELECT 1 FROM fixes WHERE issue = ? AND at >= ?", (issue, since)).fetchone() is not None
+
+    def should_alert(self, key: str, every_hours: float = 6) -> bool:
+        """True (and remembered) unless this alert was already sent in the last few hours."""
+        row = self.con.execute("SELECT at FROM alerts WHERE key = ?", (key,)).fetchone()
+        if row and time.time() - row[0] < every_hours * 3600:
+            return False
+        self.con.execute("INSERT OR REPLACE INTO alerts (key, at) VALUES (?, ?)", (key, time.time()))
+        self.con.commit()
+        return True
 
     def fixes(self) -> list[dict]:
         return [dict(r) for r in self.con.execute("SELECT * FROM fixes ORDER BY id DESC LIMIT 50")]

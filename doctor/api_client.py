@@ -25,6 +25,23 @@ class TuneSpaceAPI:
         r.raise_for_status()
         return r.json()
 
+    def _send(self, method: str, path: str, **kw):
+        if self.token is None:
+            self.login()
+        for _ in range(2):  # once more after a fresh login if the old one expired
+            r = self.http.request(method, f"{self.cfg.api}{path}", headers={"Authorization": f"Bearer {self.token}"}, **kw)
+            if r.status_code != 401:
+                break
+            self.login()
+        r.raise_for_status()
+        return r
+
+    def download(self, path: str, **params) -> bytes:
+        return self._send("GET", path, params=params).content
+
+    def set_issue_status(self, issue_id: int, status: str) -> dict:
+        return self._send("PATCH", f"/api/doctor/issues/{issue_id}", json={"status": status}).json()
+
     def issues(self, status: str = "open") -> list[dict]:
         return self.get("/api/doctor/issues", status=status)
 

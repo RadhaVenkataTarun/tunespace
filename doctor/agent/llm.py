@@ -9,10 +9,16 @@ A used-up DAILY quota cannot be waited out; that gives a clear message instead.
 import os
 import re
 import time
+import warnings
 
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
 from ..config import KEY_NAMES, Settings
+
+
+# Some Gemini models always use their own sampling settings and warn on every request that "temperature will be
+# ignored". Harmless, so it is hidden.
+warnings.filterwarnings("ignore", message=r".*uses fixed sampling defaults.*")
 
 
 class LLMSetupError(Exception):
