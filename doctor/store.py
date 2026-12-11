@@ -29,7 +29,8 @@ KEEP_DAYS = 30
 class Store:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.con = sqlite3.connect(path)
+        # check_same_thread=False: the agent's tools run in a helper thread (one at a time, never together)
+        self.con = sqlite3.connect(path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
 
